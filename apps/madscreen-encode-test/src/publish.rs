@@ -36,6 +36,7 @@ pub struct Live {
     keyframes_forced: u64,
     keyframe_pending: bool,
     keyframe_armed: bool,
+    keyframe_spacing: KeyframeSpacing,
     redraw_requested: bool,
     last_keyframe: i64,
     last_au: Option<i64>,
@@ -318,9 +319,35 @@ impl DiagnosticWindow {
     }
 }
 
-/// Intervalo mínimo entre IDRs forçados: o WebRTC pede keyframe a cada reconfiguração de taxa,
-/// e uma rajada de IDRs de 1080p degrada a estimativa de banda e o bitrate efetivo.
+/// Intervalo entre IDRs pedidos pela rede. A live tem camada única: cada IDR sai para todos e
+/// uma rajada degrada a estimativa de banda. Pedidos seguidos (um espectador com perda pede PLI
+/// pelo SFU e pelo Hub sem parar) dobram o intervalo até o teto; o primeiro depois de um tempo
+/// quieto (espectador novo) sai rápido.
 const MIN_KEYFRAME_INTERVAL_S: f64 = 0.5;
+const MAX_KEYFRAME_INTERVAL_S: f64 = 4.;
+/// Sem keyframe por este tempo, a sequência de pedidos acabou e o intervalo volta ao mínimo.
+const KEYFRAME_STREAK_RESET_S: f64 = 10.;
+
+#[derive(Default)]
+struct KeyframeSpacing {
+    streak: u32,
+}
+
+impl KeyframeSpacing {
+    /// Um IDR pode sair `waited_s` depois do último keyframe?
+    fn ready(&mut self, waited_s: f64) -> bool {
+        if waited_s >= KEYFRAME_STREAK_RESET_S {
+            self.streak = 0;
+        }
+        let gap = MIN_KEYFRAME_INTERVAL_S * f64::from(1_u32 << self.streak);
+        waited_s >= gap.min(MAX_KEYFRAME_INTERVAL_S)
+    }
+
+    /// Um IDR pedido saiu: o próximo pedido seguido espera o dobro.
+    fn served(&mut self) {
+        self.streak = (self.streak + 1).min(4);
+    }
+}
 const MIN_BITRATE_BPS: u64 = 1_000_000;
 const NETWORK_QUALITY_MIN_BITRATE_BPS: u32 = 500_000;
 
@@ -488,6 +515,7 @@ impl Live {
             keyframes_forced: 0,
             keyframe_pending: false,
             keyframe_armed: false,
+            keyframe_spacing: KeyframeSpacing::default(),
             redraw_requested: false,
             last_keyframe: i64::MIN / 2,
             last_au: None,
@@ -543,10 +571,11 @@ impl Live {
         let waited = (now - self.last_keyframe) as f64 / self.frequency as f64;
         if !self.keyframe_armed
             && (self.keyframe_pending || idle_refresh)
-            && waited >= MIN_KEYFRAME_INTERVAL_S
+            && self.keyframe_spacing.ready(waited)
         {
             if self.keyframe_pending {
                 self.keyframes_forced += 1;
+                self.keyframe_spacing.served();
             } else {
                 self.idle_keyframes += 1;
             }
@@ -1216,5 +1245,42 @@ mod starved_probe_tests {
             run_with_quality(60, |_| (100_000, 1_800_000, 2_158_000), true),
             Vec::<u64>::new()
         );
+    }
+}
+
+#[cfg(test)]
+mod keyframe_spacing_tests {
+    use super::KeyframeSpacing;
+
+    #[test]
+    fn a_viewer_asking_nonstop_backs_off_to_one_idr_every_4_s() {
+        // Pedidos a cada 0,1 s durante 60 s; antes saía um IDR a cada 0,5 s (120 por minuto).
+        let mut spacing = KeyframeSpacing::default();
+        let mut last = -100.;
+        let mut idrs = Vec::new();
+        for tenth in 0..600 {
+            let now = f64::from(tenth) / 10.;
+            if spacing.ready(now - last) {
+                spacing.served();
+                last = now;
+                idrs.push(tenth);
+            }
+        }
+        assert_eq!(&idrs[..5], &[0, 10, 30, 70, 110]);
+        assert_eq!(idrs.len(), 17);
+    }
+
+    #[test]
+    fn after_a_quiet_spell_a_new_viewer_gets_the_idr_right_away() {
+        let mut spacing = KeyframeSpacing::default();
+        for waited in [0.5, 1., 2., 4., 4.] {
+            assert!(spacing.ready(waited));
+            spacing.served();
+        }
+        assert!(!spacing.ready(3.9));
+        assert!(spacing.ready(10.));
+        spacing.served();
+        assert!(!spacing.ready(0.9));
+        assert!(spacing.ready(1.));
     }
 }
