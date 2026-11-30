@@ -15,7 +15,7 @@ const rows=[];
 for (const theme of design.color.themes) {
   const tokens=Object.fromEntries(design.color.tokens.map(token=>[token.name,token.value[theme.id]]));
   for(const background of ["bg","bg-sidebar","surface-1","surface-2","surface-3","surface-4"]){
-    for(const foreground of ["text","text-2","text-3","border-strong","focus"]){
+    for(const foreground of ["text","text-2","text-3","live-text","border-strong","focus"]){
       const minimum=foreground==="border-strong"||foreground==="focus"?3:theme.id==='contrast'?7:4.5;
       const ratio=contrast(tokens[foreground],tokens[background]);
       rows.push({theme:theme.id,foreground,background,ratio:Number(ratio.toFixed(3)),minimum});
