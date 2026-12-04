@@ -201,6 +201,30 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   await evaluate(`${q(".audio-unlock")}.click()`);
   assert.equal(await evaluate(`${q(".audio-unlock")}.hidden`), true);
 
+  // Mini-player: o palco destacado sai do modo imersivo e volta a ele ao retornar.
+  await evaluate("window.qaMiniRestore = window.watch.stubMiniPlayer(); true");
+  await evaluate(`${q('.watch-immersive-stage .controls > .btn[aria-label="Mini-player"]')}.click()`);
+  const miniStage = `document.querySelector("iframe.qa-mini").contentDocument.querySelector(".stage")`;
+  await until(`!!${miniStage} && !!${q(".popout-placeholder")}`, "mini-player aberto");
+  await wait(2700);
+  assert.deepEqual(await evaluate(`(() => { const stage = ${miniStage}, view = stage.ownerDocument.defaultView; return {
+    immersive: stage.classList.contains("watch-immersive-stage"), idle: stage.classList.contains("watch-idle"),
+    glass: stage.querySelectorAll(".glass:not([hidden])").length, alongside: view.getComputedStyle(stage.querySelector(".watch-alongside")).display,
+    leave: stage.querySelector(".player-top > .btn").textContent }; })()`),
+  { immersive: false, idle: false, glass: 0, alongside: "none", leave: "Sair" }, "Mini-player fica como antes, sem ocultar os controles");
+  const notice = await evaluate(`(() => { const range = document.createRange(); range.selectNodeContents(${q(".popout-placeholder")});
+    const { top, bottom } = range.getBoundingClientRect(); return (top + bottom) / 2; })()`);
+  assert.ok(Math.abs(notice - 450) < 40, "Aviso do mini-player no centro da janela: " + notice);
+  await shot("mini-player-1440");
+  await evaluate("document.activeElement.blur(); true");
+  await press("Escape", 27);
+  assert.deepEqual(await evaluate(`({ page: window.watch.page(), state: ${q(".watch-panel")}.dataset.state,
+    detached: !!${q(".popout-placeholder")} })`), { page: "watch", state: "playing", detached: true }, "Esc na janela principal não encerra a live destacada");
+  await evaluate(`${q(".popout-placeholder .btn")}.click()`);
+  await until(`!!${q(".watch-immersive-stage")} && !${q(".popout-placeholder")}`, "volta ao modo imersivo");
+  assert.equal(await evaluate(`${q(".watch-immersive-stage .player-top > .btn")}.textContent`), "# geral");
+  await evaluate("window.qaMiniRestore(); true");
+
   // Três temas na janela padrão e na mínima, com o seletor aberto.
   const layouts = [];
   for (const [width, height] of [[1440, 900], [860, 560]]) {
@@ -244,5 +268,6 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
     "Assistir: F/Esc entram e saem da tela cheia sem refazer a conexão",
     "Assistir: Esc volta ao canal com foco na live de origem, no app e no viewer web",
     "Assistir: três temas em 1440 × 900 e 860 × 560 sem cortes ou sobreposição",
+    "Assistir: mini-player fica sem vidro, sem Abrir ao lado e sem ocultar controles; Esc na principal não encerra; volta ao imersivo ao retornar",
   ] };
 }
