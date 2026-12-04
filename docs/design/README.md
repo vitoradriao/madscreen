@@ -1,3 +1,5 @@
+> **Substituído em 04/12/2026** pela direção final em [`redesign/`](redesign/README.md) (Cinema + ferramentas do Estúdio). Este guia fica como registro do que está no app até a esteira implementar a nova direção.
+
 madscreen compartilha a tela e o som de um aplicativo com amigos em servidores privados, sem pesar no jogo. A interface põe **o vídeo em primeiro plano**: as lives ocupam a largura como miniaturas grandes, e a navegação fica numa barra lateral calma, em grafite. A cor tem só dois papéis: **vermelho = ao vivo** e uma cor estável por servidor e por pessoa, para reconhecer de relance. Direção aprovada em 27/11/2026 (navegação lateral; antes, canais em abas e interface monocromática).
 
 ## Princípios
