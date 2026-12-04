@@ -55,9 +55,12 @@ Tauri (WebView2 + Rust)  ──stdin JSON──►  madscreen-encode-test --ipc 
 - Com duas transmissões, **Trocar destaque** (atalho **D**) alterna um layout 70/30;
   **Telas iguais** restaura as duas metades. Em janela estreita do app, o destaque
   ocupa a maior parte da altura. A troca conserva os vídeos e as conexões.
-  **Som só no destaque** silencia temporariamente a outra tela sem alterar suas
-  preferências salvas. Com telas iguais, o som acompanha a tela selecionada.
-  Cada cabeçalho informa se o som está ativo, desativado ou restrito ao destaque.
+  **Mistura do som** decide quanto se ouve de cada live: começa em 100 · 0 na live
+  selecionada, as setas ajustam de 10 em 10, **Só uma**, **Meio a meio** e **Só a outra**
+  ajustam na hora e **S** alterna qual toca sozinha. O som de cada live é a mistura vezes o
+  volume dela; a mistura vale enquanto as duas estão abertas e não altera as preferências
+  salvas. O chip de cada tela mostra a parte dela ("Som 70 %") ou **Ouvir esta**.
+  Abrir uma terceira live pergunta qual das duas trocar; **Cancelar** mantém as duas.
   **M** e **F** controlam a tela selecionada; em tela cheia, apenas a tela visível.
   Sair da tela cheia restaura o layout anterior e mantém a outra live conectada.
 - Em **Compartilhar**, **Mostrar prévia (sem som)** abre uma assinatura de vídeo da própria live.
