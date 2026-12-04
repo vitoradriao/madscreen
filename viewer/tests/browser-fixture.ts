@@ -1,3 +1,4 @@
+import { mountChannel } from "./channel-fixture";
 import { mountSidebar } from "./sidebar-fixture";
 import { checkFriends } from "./friends-fixture";
 import { createLogin, createWatchLayout } from "../shared/ui";
@@ -19,7 +20,7 @@ import { Room, RoomEvent, publication, track } from "./fake-sdk.mjs";
 import { icon } from "../shared/icons";
 import { currentTheme, initializeTheme, setTheme } from "../shared/theme";
 
-Object.assign(window, { mountSidebar });
+Object.assign(window, { mountSidebar, mountChannel });
 
 const checks: string[] = [];
 const check = (condition: unknown, name: string): void => { if (!condition) throw new Error(name); checks.push(name); };
@@ -272,10 +273,11 @@ try {
   let adds=0;
   const layout=createWatchLayout(client,{onAdd:()=>{adds++;}});
   document.body.append(layout.root);
-  const directory=createServers(client,{watchLabel:username=>layout.actionLabel(username),onWatch:stream=>layout.watch(stream)});
+  const directory=createServers(client,{watchCount:()=>layout.count,watchLabel:username=>layout.actionLabel(username),onWatch:stream=>layout.watch(stream)});
   const liveUser=(username:string)=>({id:username,username,displayName:username,avatar:null,online:true,live:{since:Date.now()-180000,title:"Teste",viewers:0}});
   directory.select({serverId:"test",serverName:"Teste",channelId:"test",channelName:"Geral"});
-  directory.update({servers:[{id:"test",name:"Teste",role:"member",members:[],channels:[{id:"test",name:"Geral",live:[liveUser("bob"),liveUser("carol"),liveUser("dave")]}]}]} as any);
+  const showDirectoryLives = (names: string[]) => directory.update({servers:[{id:"test",name:"Teste",role:"member",members:[],channels:[{id:"test",name:"Geral",live:names.map(liveUser)}]}]} as any);
+  showDirectoryLives(["bob","carol","dave"]);
   const directoryButtons=()=>Array.from(directory.root.querySelectorAll<HTMLButtonElement>('[data-focuskey^="watch-"]'));
   check(!directory.root.querySelector('[data-focuskey="channel-rename"]') && !directory.root.querySelector('[data-focuskey="server-remove"]'),"Membro não recebe ações administrativas nos menus contextuais");
   const ownerClient=new MadClient(location.origin,client.session);
@@ -427,13 +429,17 @@ try {
   document.querySelector<HTMLButtonElement>('.server-dialog .primary')!.click();await flush();
   check(redeemedInvite==='ABCD-EFGH',"Convite no menu + mantém resgate pelo contrato existente");
   ownerDirectory.dispose();ownerDirectory.root.remove();
-  check(directoryButtons().every(button=>button.textContent==="Assistir"),"Diretório oferece Assistir antes de abrir uma tela");
+  check(directoryButtons().every(button=>button.title.startsWith("Assistir:")),"Diretório oferece Assistir antes de abrir uma tela");
   layout.watch({username:"bob",displayName:"Bob · LiveKit"});await flush();const bob=sendTracks("bob");
   directory.show();
-  check(directoryButtons()[0]!.textContent==="Voltar à transmissão"&&directoryButtons()[1]!.textContent==="Assistir ao lado","Diretório distingue live aberta de segunda transmissão");
-  directoryButtons()[1]!.click();await flush();const carol=sendTracks("carol");await flush();
+  check(directoryButtons()[0]!.title==="Voltar à transmissão: bob"&&directoryButtons()[1]!.title==="Assistir ao lado: carol","Diretório distingue live aberta de segunda transmissão");
+  showDirectoryLives(["carol","bob","dave"]);
+  directory.root.querySelector<HTMLButtonElement>('[data-focuskey="alongside-carol"]')!.click();
+  await flush();const carol=sendTracks("carol");await flush();
+  check(layout.count===2,"Abrir ao lado usa a segunda tela sem desligar a primeira");
+  showDirectoryLives(["bob","carol","dave"]);
   directory.show();
-  check(directoryButtons()[2]!.textContent==="Substituir tela selecionada","Diretório avisa quando uma terceira live substituirá a selecionada");
+  check(directoryButtons()[2]!.title==="Substituir tela selecionada: dave","Diretório avisa quando uma terceira live substituirá a selecionada");
   check(layout.count===2 && layout.root.querySelector(".watch-grid.split"),"Splitscreen abre duas sessões LiveKit");
   const slots=Array.from(layout.root.querySelectorAll<HTMLElement>(".watch-slot"));
   const volumes=slots.map(slot=>slot.querySelector<HTMLInputElement>(".volume")!);

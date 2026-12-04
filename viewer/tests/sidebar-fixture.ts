@@ -18,28 +18,7 @@ export function mountSidebar(count: number, initialLives: number, app: boolean, 
     onWatch: stream => watched.push(stream.id),
     ...(app ? { onShare() {}, onSettings() {} } : {}),
   });
-  const titlebar = el("div", { id: "titlebar", role: "presentation" });
-  const content = app
-    ? el("div", { id: "app" }, el("div", { class: "shell directory-mode unified-shell" },
-        el("main", { class: "content directory-mode" }, directory.root)))
-    : el("div", { id: "app" }, el("header", { class: "topbar" }, "madscreen"),
-        el("main", { class: "web-directory stack" }, el("div", { class: "stack tight" }), directory.root));
-  document.body.replaceChildren(titlebar, content);
-  delete document.documentElement.dataset.titlebar;
-  if (app) {
-    const globals = window as Window & { isTauri?: boolean; __TAURI_INTERNALS__?: object };
-    globals.isTauri = true;
-    globals.__TAURI_INTERNALS__ = {
-      metadata: { currentWindow: { label: "main" } },
-      invoke: async () => false,
-      transformCallback: () => 1,
-    };
-    installTitlebar();
-    delete globals.isTauri;
-    delete globals.__TAURI_INTERNALS__;
-  } else {
-    installTitlebar();
-  }
+  mountDirectoryShell(directory.root, app);
 
   function update(channelCount = count, liveCount = initialLives) {
     const labels = count < 9 ? names.filter(name => name !== "ranqueada-noite") : names;
@@ -64,4 +43,30 @@ export function mountSidebar(count: number, initialLives: number, app: boolean, 
   directory.select({ serverId: "qa-server", serverName: "", channelId: count >= 9 ? "2" : "0", channelName: "" });
   directory.setConnected(true);
   return { update, watched, dispose: directory.dispose, showError: directory.showError };
+}
+
+export function mountDirectoryShell(root: HTMLElement, app: boolean): void {
+  const titlebar = el("div", { id: "titlebar", role: "presentation" });
+  const content = app
+    ? el("div", { id: "app" }, el("div", { class: "shell directory-mode unified-shell" },
+        el("main", { class: "content directory-mode" }, root)))
+    : el("div", { id: "app" }, el("header", { class: "topbar" }, "madscreen"),
+        el("main", { class: "web-directory stack" }, el("div", { class: "stack tight" }), root));
+  document.body.replaceChildren(titlebar, content);
+  delete document.documentElement.dataset.titlebar;
+  if (app) {
+    const globals = window as Window & { isTauri?: boolean; __TAURI_INTERNALS__?: object };
+    globals.isTauri = true;
+    globals.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: "main" } },
+      invoke: async () => false,
+      transformCallback: () => 1,
+    };
+    installTitlebar();
+    delete globals.isTauri;
+    delete globals.__TAURI_INTERNALS__;
+  } else {
+    installTitlebar();
+  }
+
 }

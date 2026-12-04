@@ -66,11 +66,27 @@ async function showWorkspace(): Promise<void> {
   resume.addEventListener("click", () => main.replaceChildren(watching));
   const back = el("button", { class: "btn sm", type: "button", textContent: "Parar de assistir e voltar aos servidores" });
   const watching = el("div", { class: "stack" }, back, watchPanel.root);
-  const servers = createServers(client, { watchLabel: username => watchPanel.actionLabel(username), onWatch: stream => open(stream), onSnapshot: next => { receivedSnapshot = true; update(next); } });
+  const servers = createServers(client, {
+    watchLabel: username => watchPanel.actionLabel(username),
+    watchCount: () => watchPanel.count,
+    onWatch: open,
+    onSnapshot: next => { receivedSnapshot = true; update(next); },
+  });
   function showDirectory(): void { watchPanel.stop(); servers.show(); opened = false; wanted = null; rememberWatch(null); history.replaceState(null, "", "/watch"); main.replaceChildren(alerts, servers.root); }
   function chooseAnother(): void { wanted = null; servers.show(); main.replaceChildren(alerts, resume, servers.root); }
-  function open(stream: Pick<FriendView, "username" | "displayName">): void {
-    opened = true; wanted = null; rememberWatch(null); main.replaceChildren(watching); watchPanel.watch(stream);
+  function open(stream: Pick<FriendView, "username" | "displayName">, alongside = false): void {
+    opened = true; wanted = null; rememberWatch(null);
+    watchPanel.watch(stream);
+    if (alongside && watchPanel.count < 2) {
+      if (resume.parentElement !== main) {
+        chooseAnother();
+        resume.focus();
+      } else {
+        servers.show();
+      }
+    } else {
+      main.replaceChildren(watching);
+    }
     history.replaceState(null, "", `/watch?u=${encodeURIComponent(stream.username)}`);
   }
   back.addEventListener("click", showDirectory);
@@ -92,7 +108,7 @@ async function showWorkspace(): Promise<void> {
   hub = client.connectHub({ onSnapshot: next => { receivedSnapshot = true; update(next); },
     onState: connected => { if (!disposed) servers.setConnected(connected); },
     onAuthLost: () => { if (!disposed) void client.logout().then(showLogin); } });
-  void client.servers().then(next => { if (!receivedSnapshot) update(next); }).catch(error => { if (!disposed) servers.showError(error); });
+  void client.servers().then(next => { if (!receivedSnapshot) update(next); }).catch(error => { if (!disposed && !receivedSnapshot) servers.showError(error); });
   const joinPending = async (): Promise<void> => {
     if (disposed || !pendingInvite()) return;
     alerts.replaceChildren(banner("info", "Conferindo o convite…"));

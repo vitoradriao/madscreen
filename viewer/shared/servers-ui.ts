@@ -3,10 +3,10 @@ import { ago, banner, copyText, el, initials, svg, tint } from "./dom";
 import { avatar, createFriends } from "./ui";
 import { createInviteManager, confirmInvite } from "./invite-ui";
 import { icon, type IconName } from "./icons";
-import { videoTheme } from "./theme";
 
 interface ServerOptions {
-  onWatch(stream: FriendView): void;
+  onWatch(stream: FriendView, alongside?: boolean): void;
+  watchCount?(): number;
   watchLabel?(username: string): string;
   onShare?(destination: InviteDestination): void;
   onDirectShare?(friend: FriendView): void;
@@ -22,6 +22,29 @@ interface ServerOptions {
 /** Estado da própria transmissão que o painel lateral mostra. */
 export interface ShareDockStatus { paused: boolean; muted: boolean; audio: boolean; privacy: boolean }
 
+const liveBadge = () => el("span", { class: "badge live" }, "Ao vivo");
+
+function viewerCount(stream: FriendView): HTMLElement {
+  const viewers = stream.live?.viewers ?? 0;
+  return el("span", { class: "tr pill", ariaLabel: `${viewers} espectadores` }, svg(icon("eye", "sm")), String(viewers));
+}
+
+function streamAvatar(stream: FriendView): HTMLElement {
+  const portrait = avatar(stream);
+  portrait.classList.add("channel-live-avatar");
+  portrait.ariaHidden = "true";
+  return portrait;
+}
+
+function streamName(stream: FriendView): HTMLElement {
+  return el("div", { class: "who" }, el("b", {}, stream.displayName), el("span", {}, stream.live?.title || "Tela compartilhada"));
+}
+
+function channelSection(title: string, count: string, content: HTMLElement): HTMLElement {
+  return el("section", { class: "channel-section" },
+    el("div", { class: "channel-section-heading" }, el("h2", {}, title), el("span", {}, count)), content);
+}
+
 export function createServers(client: MadClient, options: ServerOptions) {
   const storageKey = `ms.servers.${client.session?.user.id ?? "anonymous"}`;
   let serverId = "";
@@ -31,6 +54,10 @@ export function createServers(client: MadClient, options: ServerOptions) {
   let snapshot: Snapshot | null = null;
   let disposed = false;
   let busy = false;
+  let loadingDirectory = false;
+  let directoryLoadFailed = false;
+  let showSkeleton = false;
+  let skeletonTimer = 0;
   let operationFocusKey: string | undefined;
   let filterValue = "";
   let filterServerId = "";
@@ -168,18 +195,47 @@ export function createServers(client: MadClient, options: ServerOptions) {
   window.addEventListener("scroll", queueMenuLayout, true);
   const liveTimes = new Map<HTMLElement, number>();
   const watchButtons = new Map<HTMLButtonElement, FriendView>();
+  let featuredWatchLabel: HTMLElement | null = null;
+  let alongsideButton: HTMLButtonElement | null = null;
   function refreshWatchActions(): void {
     for (const [watch, stream] of watchButtons) {
       const label = options.watchLabel?.(stream.username) ?? "Assistir";
-      watch.textContent = label;
+      if (featuredWatchLabel?.parentElement === watch) featuredWatchLabel.textContent = label;
       watch.title = `${label}: ${stream.displayName}`;
       watch.setAttribute("aria-label", watch.title);
     }
+    if (alongsideButton) alongsideButton.disabled = busy || options.watchCount?.() === 2;
   }
   const ageTimer = setInterval(() => {
     if (document.hidden || root.closest("[hidden]")) return;
     for (const [label, since] of liveTimes) label.textContent = ago(since);
   }, 30_000);
+
+  function startDirectoryLoad(): void {
+    loadingDirectory = true;
+    skeletonTimer = window.setTimeout(() => {
+      showSkeleton = true;
+      render();
+    }, 300);
+  }
+
+  function stopDirectoryLoad(): void {
+    clearTimeout(skeletonTimer);
+    loadingDirectory = false;
+    showSkeleton = false;
+  }
+
+  function loadingChannel(): HTMLElement {
+    const tile = () => el("div", { class: "skel skel-tile" });
+    const row = el("div", { class: "channel-discovery-grid" });
+    for (let index = 0; index < 4; index++) {
+      row.append(el("div", { class: "channel-skeleton-tile" }, tile(),
+        el("div", { class: "channel-skeleton-meta" }, el("span", { class: "skel circle" }), el("span", { class: "skel line" }))));
+    }
+    return el("div", { class: "channel-main channel-skeleton", ariaHidden: "true" },
+      el("div", { class: "channel-live-grid" }, tile(), el("div", { class: "channel-live-more" }, tile(), tile())),
+      el("section", { class: "channel-section" }, el("span", { class: "skel line channel-skeleton-heading" }), row));
+  }
 
   function remember(): void {
     try { localStorage.setItem(storageKey, JSON.stringify({ serverId, channelId })); } catch { /* Sem armazenamento. */ }
@@ -291,7 +347,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
   }
 
   /** Convite do servidor; com `live`, o link abre direto a live dessa pessoa no navegador. */
-  async function invite(server: ServerView, target = channelId, live?: FriendView): Promise<void> {
+  async function invite(server: ServerView, target = channelId, live?: FriendView, copyOnOpen = false): Promise<void> {
     const openerKey = operationFocusKey;
     const invite = await client.createInvite(server.id, target);
     if (disposed) return;
@@ -333,6 +389,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
     document.body.append(dialog);
     dialog.showModal();
     copy.focus();
+    if (copyOnOpen) copy.click();
   }
 
   function createServer(): void {
@@ -458,6 +515,16 @@ export function createServers(client: MadClient, options: ServerOptions) {
 
   function render(): void {
     if (disposed) return;
+    if (snapshot) {
+      if (loadingDirectory) stopDirectoryLoad();
+      if (directoryLoadFailed) {
+        alerts.replaceChildren();
+        directoryLoadFailed = false;
+      }
+    }
+    const previousMain = content.querySelector<HTMLElement>(".channel-main[data-channel]");
+    const previousChannel = previousMain?.dataset.channel;
+    const channelScrollTop = previousMain?.scrollTop;
     menuObserver.disconnect();
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusKey = active && root.contains(active) ? active.dataset.focuskey : undefined;
@@ -600,13 +667,13 @@ export function createServers(client: MadClient, options: ServerOptions) {
     content.replaceChildren();
     liveTimes.clear();
     watchButtons.clear();
+    featuredWatchLabel = null;
+    alongsideButton = null;
     let memberToggle: HTMLButtonElement | null = null;
     if (snapshot && !snapshot.servers) {
       content.append(banner("info", "O servidor de sinalização precisa ser atualizado para oferecer servidores e canais."));
     } else if (!snapshot) {
-      const skeleton = el("div", { class: "channel-main stack", role: "status", ariaLabel: "Carregando servidores" },
-        el("p", { class: "muted" }, "Carregando servidores…"), el("div", { class: "server-streams" }, el("div", { class: "skel skel-tile" }), el("div", { class: "skel skel-tile" })));
-      content.append(skeleton);
+      if (showSkeleton) content.append(loadingChannel());
     } else if (!server || !channel) {
       const create = button("Criar um servidor", "Criar um servidor", "empty-create", createServer);
       create.classList.add("ghost");
@@ -622,23 +689,39 @@ export function createServers(client: MadClient, options: ServerOptions) {
         share.prepend(svg(icon("screenShare", "sm")));
         return share;
       };
-      const streams = el("div", { class: "server-streams" });
-      for (const stream of channel.live) {
-        const watch = button("Assistir", `Assistir à transmissão de ${stream.displayName}`, `watch-${stream.id}`, () => options.onWatch(stream));
-        watchButtons.set(watch, stream);
-        const age = el("span", { textContent: stream.live ? ago(stream.live.since) : "" });
-        if (stream.live) liveTimes.set(age, stream.live.since);
-        const tile = el("article", { class: "stream-card tile" },
-          el("div", { class: "noframe stream-cover", ariaHidden: "true" }, avatar(stream)),
-          el("span", { class: "tl badge live", textContent: "Ao vivo" }),
-          el("span", { class: "tr pill", ariaLabel: `${stream.live?.viewers ?? 0} espectadores` }, svg(icon("users", "sm")), String(stream.live?.viewers ?? 0)),
-          el("div", { class: "info" }, avatar(stream, true),
-            el("div", { class: "who" }, el("b", { textContent: stream.displayName }), el("span", { textContent: stream.live?.title || "Tela compartilhada" }), age), watch));
-        tile.dataset.theme = videoTheme();
-        tile.style.setProperty("--tint", tint(stream.id));
-        streams.append(tile);
+      const main = el("div", { class: "channel-main" });
+      main.dataset.channel = JSON.stringify([server.id, channel.id]);
+      const [featured, ...otherLives] = channel.live;
+      if (featured) {
+        const watch = button("Assistir", "", "watch-" + featured.id, () => options.onWatch(featured));
+        watch.classList.add("primary");
+        featuredWatchLabel = el("span", {}, "Assistir");
+        watch.replaceChildren(svg(icon("play", "sm")), featuredWatchLabel);
+        watchButtons.set(watch, featured);
+        if (options.watchCount) {
+          alongsideButton = button("", "Abrir ao lado: " + featured.displayName, "alongside-" + featured.id, () => {
+            if (options.watchCount?.() !== 2) options.onWatch(featured, true);
+          });
+          alongsideButton.append(svg(icon("columns", "sm")));
+        }
+        const age = el("span", { class: "pill channel-live-age" });
+        if (featured.live) { age.textContent = ago(featured.live.since); liveTimes.set(age, featured.live.since); }
+        const hero = el("article", { class: "channel-live-card tile channel-featured" },
+          el("div", { class: "tl channel-live-stats" }, liveBadge(), age), viewerCount(featured),
+          el("div", { class: "info" }, streamAvatar(featured), streamName(featured), watch, alongsideButton));
+        const more = el("div", { class: "channel-live-more" });
+        for (const stream of otherLives) {
+          const pick = button("", "", "watch-" + stream.id, () => options.onWatch(stream));
+          pick.className = "channel-live-card channel-live-pick tile";
+          pick.append(el("span", { class: "tl" }, liveBadge()), viewerCount(stream),
+            el("div", { class: "info" }, streamAvatar(stream), streamName(stream), svg(icon("play", "sm"))));
+          watchButtons.set(pick, stream);
+          more.append(pick);
+        }
+        main.append(el("section", { class: "channel-live-grid", ariaLabel: "Ao vivo neste canal" }, hero, more));
       }
-      if (!channel.live.length && server.members.length <= 1 && server.role !== "member") {
+      const firstUse = !featured && server.members.length <= 1 && server.role !== "member";
+      if (firstUse) {
         // Conta nova: o servidor só tem você. Sem amigos não há quem assista, então convidar vem antes.
         const inviteNow = button("Convidar amigos", "Criar convite deste canal", "empty-invite", () => { void run(() => invite(server)); });
         inviteNow.classList.add("primary");
@@ -649,28 +732,53 @@ export function createServers(client: MadClient, options: ServerOptions) {
           void ask("Renomear servidor", server.name, undefined, "Nome do servidor").then(name => { if (name) void run(() => client.renameServer(server.id, name)); });
         }) : null;
         rename?.classList.add("ghost");
-        streams.append(el("div", { class: "empty-main empty-start" }, svg(icon("userPlus")),
+        main.append(el("div", { class: "empty-main empty-start channel-empty" }, svg(icon("userPlus")),
           el("h2", {}, "Chame seus amigos para cá"),
           el("p", { class: "small", textContent: `${server.name} é o seu servidor. Mande o convite para quem vai assistir às suas lives e transmitir junto com você.` }),
           el("div", { class: "row empty-actions" }, inviteNow, shareAlone, rename)));
-      } else if (!channel.live.length) {
-        const inviteMore = button("Convidar pessoas", "Convidar pessoas para o servidor", "empty-invite", () => { void run(() => invite(server)); });
-        inviteMore.prepend(svg(icon("userPlus", "sm")));
-        streams.append(el("div", { class: "empty-main" }, svg(icon("radio")), el("h2", {}, options.onShare ? "Seja o primeiro a entrar ao vivo" : `Ninguém ao vivo em # ${channel.name}`),
-          el("p", { class: "small", textContent: options.onShare ? "Compartilhe a tela do jogo ou chame alguém para o servidor." : "Quando alguém compartilhar a tela neste canal, a live aparece aqui." }),
-          el("div", { class: "row empty-actions" }, options.onShare ? makeShare("empty-share") : null, inviteMore)));
+      } else if (!featured) {
+        const shareFirst = options.onShare ? makeShare("empty-share") : null;
+        if (shareFirst) {
+          shareFirst.classList.remove("live");
+          shareFirst.classList.add("primary");
+        }
+        main.append(el("div", { class: "empty-main channel-empty" }, svg(icon("monitor")), el("h2", {}, `Ninguém ao vivo no # ${channel.name}`),
+          el("p", { class: "small" }, "Quando alguém compartilhar, aparece aqui."), shareFirst));
       }
-      // Lives dos outros canais e servidores, para não precisar caçar quem está no ar.
-      const elsewhere = servers.flatMap(item => item.channels.flatMap(room => room === channel ? [] : room.live.map(stream => ({ item, room, stream }))));
-      const also = elsewhere.length ? el("section", { class: "also-live", ariaLabel: "Também ao vivo" }, el("h3", {}, "Também ao vivo")) : null;
-      for (const { item, room, stream } of elsewhere) {
-        const go = button("", `Assistir à transmissão de ${stream.displayName} em ${item.name}, # ${room.name}`, `also-${room.id}-${stream.id}`, () => {
-          friendsHome = false; serverId = item.id; channelId = room.id; remember(); render(); options.onWatch(stream);
-        });
-        go.className = "also-row";
-        go.append(avatar(stream), el("span", { class: "grow" }, el("b", { textContent: stream.displayName }), el("small", { textContent: stream.live?.title || "Tela compartilhada" })),
-          el("span", { class: "also-where", textContent: `${item.id === server.id ? "" : `${item.name} · `}# ${room.name}` }), el("span", { class: "btn sm", textContent: "Assistir" }));
-        also?.append(go);
+      const otherRooms = el("div", { class: "channel-discovery-grid" });
+      const otherServers = el("div", { class: "channel-discovery-grid" });
+      const liveIds = new Set(serverLives.map(({ stream }) => stream.id));
+      for (const item of servers) for (const room of item.channels) {
+        if (room === channel) continue;
+        for (const stream of room.live) {
+          liveIds.add(stream.id);
+          const go = button("", `Assistir à transmissão de ${stream.displayName} em ${item.name}, # ${room.name}`, `also-${item.id}-${room.id}-${stream.id}`, () => {
+            friendsHome = false; serverId = item.id; channelId = room.id; remember(); render(); options.onWatch(stream);
+          });
+          go.className = "channel-discovery-card";
+          go.append(el("span", { class: "tile channel-live-card", ariaHidden: "true" }, el("span", { class: "tl" }, liveBadge())),
+            el("span", { class: "channel-discovery-meta" }, streamAvatar(stream),
+              el("span", { class: "channel-discovery-name" }, el("b", {}, `${stream.displayName} · ${stream.live?.title || "Tela compartilhada"}`),
+                el("small", {}, `${item.name} · # ${room.name}`))));
+          (item === server ? otherRooms : otherServers).append(go);
+        }
+      }
+      if (otherRooms.childElementCount) main.append(channelSection("Em outros canais", `${otherRooms.childElementCount} ao vivo`, otherRooms));
+      const otherCount = otherServers.childElementCount;
+      if (!firstUse) {
+        const copy = button("Copiar convite", `Copiar convite para ${server.name}`, "channel-copy-invite", () => { void run(() => invite(server, channel.id, undefined, true)); });
+        copy.prepend(svg(icon("link", "sm")));
+        otherServers.append(el("div", { class: "channel-invite-card" }, svg(icon("userPlus")),
+          el("div", { class: "grow" }, el("h2", {}, `Falta alguém em ${server.name}?`)), copy));
+      }
+      if (otherCount) main.append(channelSection("Em outros servidores", `${otherCount} ao vivo`, otherServers));
+      else if (otherServers.childElementCount) main.append(otherServers);
+      const online = server.members.filter(person => person.online && !liveIds.has(person.id));
+      if (online.length) {
+        const people = el("ul", { class: "channel-online" });
+        for (const person of online) people.append(el("li", {}, avatar(person, true),
+          el("div", {}, el("b", {}, person.displayName + (person.id === user?.id ? " (você)" : "")), el("small", {}, "Online"))));
+        main.append(channelSection("Online agora", `${online.length} fora de live`, people));
       }
       const members = el("aside", { class: "server-members", hidden: !membersExpanded, ariaLabel: "Membros do servidor" });
       const toggleMembers = () => {
@@ -723,17 +831,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
         roster.append(row);
       }
       members.append(roster);
-      const heading = channel.live.length ? el("div", { class: "view-head channel-heading" }, el("h1", {}, "Ao vivo agora"),
-        el("p", { class: "muted" }, "Clique numa live para assistir. Dá para ver duas ao mesmo tempo.")) : null;
-      const body = el("div", { class: `channel-body${membersExpanded ? "" : " members-collapsed"}` },
-        el("div", { class: "channel-main stack" }, heading, streams, also), members);
-      content.append(body);
-      if (options.onShare && channel.live.length) {
-        const callout = button("", `Compartilhar tela em ${channel.name}`, "share-callout", () => options.onShare?.(target));
-        callout.className = "callout";
-        callout.append(svg(icon("screenShare", "sm")), el("span", { class: "grow" }, el("b", {}, "Sua tela está fora do ar."), ` Entre ao vivo aqui em # ${channel.name}.`), el("span", { class: "btn sm" }, "Compartilhar tela"));
-        body.querySelector(".channel-main")?.append(callout);
-      }
+      content.append(el("div", { class: "channel-body" }, main, members));
     }
     if (server) {
       const serverMenu = actionMenu(server.name, `server-${server.id}`);
@@ -782,9 +880,11 @@ export function createServers(client: MadClient, options: ServerOptions) {
     openWatch?.prepend(svg(icon("play", "sm")));
     const liveHere = channel?.live.length ?? 0;
     const memberCount = server?.members.length ?? 0;
+    const onlineTotal = server?.members.filter(person => person.online).length ?? 0;
     const title = channel ? el("div", { class: "topbar-title" },
-      el("h1", {}, el("span", { class: "channel-hash", ariaHidden: "true" }, "#"), channel.name),
-      el("p", {}, `${liveHere ? `${liveHere} ao vivo` : "Ninguém ao vivo"} · ${memberCount} ${memberCount === 1 ? "membro" : "membros"}`)) : null;
+      el("h1", {}, el("span", { class: "channel-hash", ariaHidden: "true" }, "#"), el("span", { class: "channel-title-name" }, channel.name)),
+      el("p", {}, `${liveHere ? `${liveHere} ao vivo` : "Ninguém ao vivo"} · ${onlineTotal} online`))
+      : showSkeleton ? el("div", { class: "topbar-title", role: "status" }, el("h1", {}, "Carregando canais…")) : null;
     topbar.replaceChildren(back, ...(title ? [title] : []), el("div", { class: "topbar-actions" }, openWatch, friendsHome ? null : memberToggle));
     const liveTotal = serverLives.length;
     const serverStatus = server ? el("p", { class: "side-server-status" },
@@ -794,25 +894,43 @@ export function createServers(client: MadClient, options: ServerOptions) {
     if (filter) updateFilter(filter);
     if (oldScroll?.dataset.serverId === serverId) channelScroll.scrollTop = scrollTop;
     channelScroll.dataset.serverId = serverId;
-    content.classList.toggle("friends-content", friendsHome);
+    content.classList.toggle("friends-content", friendsHome && !loadingDirectory);
     if (friendsHome) {
       workspace.querySelector(":scope > .server-members")?.remove();
       navigation.replaceChildren(el("div", { class: "side-head" }, el("h1", { textContent: "Amigos" })), el("div", { class: "side-channels" }), el("div", { class: "side-footer" }, dock, profile));
-      content.replaceChildren(friends.root);
+      if (!loadingDirectory) content.replaceChildren(friends.root);
       if (snapshot) friends.update(snapshot);
     }
     applyPage();
+    const nextMain = content.querySelector<HTMLElement>(".channel-main[data-channel]");
+    if (nextMain && nextMain.dataset.channel === previousChannel && channelScrollTop) nextMain.scrollTop = channelScrollTop;
     queueMenuLayout();
     refreshWatchActions();
-    for (const region of [serverRail, navigation, topbar, content]) region.setAttribute("aria-busy", String(busy));
+    for (const region of [serverRail, navigation, topbar]) region.setAttribute("aria-busy", String(busy));
+    content.setAttribute("aria-busy", String(busy || loadingDirectory));
     let focusRestored = false;
     if (focusKey && (!busy || focusKey === "channel-filter")) for (const node of root.querySelectorAll<HTMLElement>("[data-focuskey]")) if (node.dataset.focuskey === focusKey && !node.closest("[hidden]") && !node.matches(":disabled")) {
-      node.focus({ preventScroll: true });
+      focusDirectoryControl(node);
       focusRestored = true;
       if (node instanceof HTMLInputElement && selection) node.setSelectionRange(...selection);
       break;
     }
     if (focusKey && !focusRestored && !busy) restoreFocus(focusKey);
+  }
+
+  function focusDirectoryControl(node: HTMLElement): void {
+    node.focus({ preventScroll: true });
+    const panel = node.closest<HTMLElement>(".channel-main[data-channel]");
+    if (!panel) return;
+    const outline = getComputedStyle(node);
+    const outset = outline.outlineStyle === "none" ? 0
+      : Math.max(0, parseFloat(outline.outlineWidth) + parseFloat(outline.outlineOffset));
+    const panelTop = panel.getBoundingClientRect().top + panel.clientTop;
+    const card = node.getBoundingClientRect();
+    const top = card.top - outset - panelTop;
+    const bottom = card.bottom + outset - panelTop - panel.clientHeight;
+    if (top < 0) panel.scrollTop += Math.floor(top);
+    else if (bottom > 0) panel.scrollTop += Math.ceil(bottom);
   }
 
   function restoreFocus(key: string): void {
@@ -821,7 +939,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
     const target = candidates.find(node => node.dataset.focuskey === key && available(node))
       ?? candidates.find(node => node.matches('.channel-pick[aria-current="true"]') && available(node))
       ?? candidates.find(node => node.matches("summary") && available(node));
-    target?.focus({ preventScroll: true });
+    if (target) focusDirectoryControl(target);
   }
 
   function applyPage(): void {
@@ -835,10 +953,9 @@ export function createServers(client: MadClient, options: ServerOptions) {
     const showMembers = !!members && (activePage === "watch" ? watchMembersExpanded : membersExpanded && (activePage === "servers" || activePage === "share"));
     workspace.classList.toggle("members-collapsed", !showMembers);
     // Na página do canal o cabeçalho só existe com canal; nas outras páginas ele oferece a volta.
-    topbar.hidden = activePage === "servers" && (friendsHome || !topbar.querySelector(".topbar-title"));
+    topbar.hidden = activePage === "servers" && !showSkeleton && (friendsHome || !topbar.querySelector(".topbar-title"));
     if (members) members.hidden = !showMembers;
     root.querySelector('[data-focuskey="toggle-members"]')?.setAttribute("aria-expanded", String(showMembers));
-    root.querySelectorAll<HTMLElement>('[data-focuskey="share-callout"]').forEach(node => { node.hidden = sharing; });
     // Em Conta o destaque fica só no avatar: um destaque por região.
     for (const node of serverRail.querySelectorAll<HTMLElement>('[data-focuskey="friends-home"], .server-pick')) {
       node.setAttribute("aria-pressed", String(activePage !== "settings" && (node.dataset.focuskey === "friends-home" ? friendsHome : !friendsHome && node.dataset.focuskey === `server-${serverId}`)));
@@ -848,6 +965,31 @@ export function createServers(client: MadClient, options: ServerOptions) {
     }
   }
 
+  function showError(error: unknown): void {
+    if (disposed) return;
+    if (!snapshot) {
+      stopDirectoryLoad();
+      directoryLoadFailed = true;
+      if (!busy) render();
+    }
+    const retry = button("Tentar novamente", "Carregar servidores novamente", "retry-directory", () => {
+      if (busy) return;
+      const previous = snapshot;
+      if (!previous) startDirectoryLoad();
+      void run(async () => {
+        try {
+          const next = await client.servers();
+          if (snapshot === previous) return next;
+        } catch (retryError) {
+          if (snapshot === previous) showError(retryError);
+        }
+      });
+    });
+    retry.disabled = false;
+    alerts.replaceChildren(banner("error", error instanceof Error ? error.message : "Não foi possível entrar no servidor."), retry);
+  }
+
+  startDirectoryLoad();
   render();
   return {
     pageHost,
@@ -862,10 +1004,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
     update(next: Snapshot) { if (disposed) return; snapshot = next; if (next.destination) { friendsHome = false; serverId = next.destination.serverId; channelId = next.destination.channelId; } render(); },
     select(target: InviteDestination) { friendsHome = false; serverId = target.serverId; channelId = target.channelId; remember(); render(); },
     setConnected(connected: boolean) { friends.setConnected(connected); connection.hidden = connected; connection.textContent = "Sem conexão. Tentando reconectar…"; },
-    showError(error: unknown) {
-      const retry = button("Tentar novamente", "Carregar servidores novamente", "retry-directory", () => { void run(() => client.servers()); });
-      alerts.replaceChildren(banner("error", error instanceof Error ? error.message : "Não foi possível entrar no servidor."), retry);
-    },
-    dispose() { friends.dispose(); disposed = true; narrowMembers?.removeEventListener("change", onNarrowMembers); clearTimeout(joinTimer); menuObserver.disconnect(); cancelAnimationFrame(menuFrame); window.removeEventListener("resize", queueMenuLayout); window.removeEventListener("scroll", queueMenuLayout, true); root.removeEventListener("toggle", onMenuToggle, true); document.removeEventListener("pointerdown", closeMenus); document.removeEventListener("keydown", onFilterShortcut); root.removeEventListener("keydown", onKeyDown); clearInterval(ageTimer); liveTimes.clear(); watchButtons.clear(); for (const dialog of dialogs) dialog.close(); dialogs.clear(); },
+    showError,
+    dispose() { friends.dispose(); disposed = true; stopDirectoryLoad(); narrowMembers?.removeEventListener("change", onNarrowMembers); clearTimeout(joinTimer); menuObserver.disconnect(); cancelAnimationFrame(menuFrame); window.removeEventListener("resize", queueMenuLayout); window.removeEventListener("scroll", queueMenuLayout, true); root.removeEventListener("toggle", onMenuToggle, true); document.removeEventListener("pointerdown", closeMenus); document.removeEventListener("keydown", onFilterShortcut); root.removeEventListener("keydown", onKeyDown); clearInterval(ageTimer); liveTimes.clear(); watchButtons.clear(); for (const dialog of dialogs) dialog.close(); dialogs.clear(); },
   };
 }
