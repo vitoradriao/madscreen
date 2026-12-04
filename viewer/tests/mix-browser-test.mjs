@@ -29,6 +29,9 @@ export async function checkMix({ evaluate, send, viewport, output }) {
     slider: document.activeElement === ${q(".watch-mix-slider")}, values: ${q(".watch-mix-values")}.textContent })`);
   const live = names => evaluate(`window.watch.connected().filter(name => ${JSON.stringify(names)}.includes(name)).sort()`);
   const pct = value => `Som ${value} %`;
+  /** Depois do diálogo de limite o foco fica na tela selecionada, nunca no body. */
+  const focus = `(document.activeElement.matches(".watch-selector[aria-pressed=true]") ? document.activeElement.textContent
+    : document.activeElement.tagName + "." + document.activeElement.className)`;
   /** Entrega as faixas assim que a sala da live existir (a conexão é assíncrona). */
   const tracks = async (name, audio = true) => {
     await until(`!!window.watch.room(${JSON.stringify(name)}) && window.watch.connected().includes(${JSON.stringify(name)})`, "sala de " + name);
@@ -148,12 +151,12 @@ export async function checkMix({ evaluate, send, viewport, output }) {
   });
   await shot("limite-1440");
   await press("Enter", 13);
-  const kept = { page: "watch", starts: daviStarts, live: ["bruno", "carol"] };
+  const kept = { page: "watch", starts: daviStarts, live: ["bruno", "carol"], focus: "Tela 2 · Carol" };
   // O evento close do <dialog> chega numa tarefa seguinte.
   const state = async () => {
     await until(`!${q("dialog.watch-limit")}`, "diálogo fechado");
     return evaluate(`({ page: window.watch.page(), starts: window.watch.starts("davi"),
-      live: window.watch.connected().filter(name => ["bruno", "carol", "davi"].includes(name)).sort() })`);
+      live: window.watch.connected().filter(name => ["bruno", "carol", "davi"].includes(name)).sort(), focus: ${focus} })`);
   };
   assert.deepEqual(await state(), kept, "Cancelar mantém as duas");
   assert.deepEqual(await audio(), [["Bruno", 0.3, false, pct(50)], ["Carol", 0.4, false, pct(50)]], "Cancelar mantém a mistura");
@@ -167,7 +170,7 @@ export async function checkMix({ evaluate, send, viewport, output }) {
   await evaluate(`${q('[aria-label="Trocar Carol por Davi"]')}.click()`);
   await tracks("davi", false);
   await until(`${slots}.length === 2 && ${slots}[1].querySelector(".watch-panel").dataset.state === "playing"`, "Davi tocando");
-  assert.deepEqual(await state(), { page: "watch", starts: daviStarts + 1, live: ["bruno", "davi"] }, "Duas conexões, nunca três");
+  assert.deepEqual(await state(), { page: "watch", starts: daviStarts + 1, live: ["bruno", "davi"], focus: "Tela 2 · Davi" }, "Duas conexões, nunca três, foco na live nova");
   assert.equal(await evaluate("window.watch.starts('bruno')"), brunoStarts);
   assert.deepEqual(await audio(), [["Bruno", 0, true, "Ouvir esta"], ["Davi", 0.8, true, "Sem áudio"]], "Live sem áudio");
   assert.deepEqual(await evaluate(`[${slots}[1].querySelector(".watch-mix-chip").disabled, ${slots}[1].querySelector(".watch-mix-chip").ariaLabel,
@@ -214,6 +217,31 @@ export async function checkMix({ evaluate, send, viewport, output }) {
   await evaluate(`document.documentElement.dataset.theme = "dark"; window.watch.dispose(); true`);
   await viewport(1440, 900);
 
+  // Viewer web: o diretório sai do DOM ao assistir; Cancelar, Esc e Trocar deixam o foco na tela selecionada.
+  await evaluate("document.getElementById('app-browser-qa').disabled = true; document.getElementById('web-browser-qa').disabled = false; window.watch = window.mountWatch(false); true");
+  await evaluate(`${q('[data-focuskey="watch-bruno"]')}.focus()`);
+  await press("Enter", 13);
+  await tracks("bruno");
+  await press("l", 76);
+  await until(`document.activeElement.classList.contains("watch-alongside-choice")`, "seletor na web");
+  await press("Enter", 13);
+  await tracks("carol");
+  const webLimit = async key => {
+    await evaluate("window.watch.showDirectory(); true");
+    await evaluate(`${q('[data-focuskey="watch-davi"]')}.focus()`);
+    await press("Enter", 13);
+    await until(`!!${q("dialog.watch-limit[open]")}`, "diálogo de limite na web");
+    if (key) await press(key, key === "Enter" ? 13 : 27);
+    else await evaluate(`${q('[aria-label="Trocar Carol por Davi"]')}.click()`);
+    await until(`!${q("dialog.watch-limit")}`, "diálogo fechado na web");
+    return evaluate(`[${focus}, window.watch.starts("davi")]`);
+  };
+  const webStarts = await evaluate("window.watch.starts('davi')");
+  assert.deepEqual(await webLimit("Enter"), ["Tela 2 · Carol", webStarts], "Web: Cancelar devolve o foco à tela selecionada");
+  assert.deepEqual(await webLimit("Escape"), ["Tela 2 · Carol", webStarts], "Web: Esc devolve o foco à tela selecionada");
+  assert.deepEqual(await webLimit(null), ["Tela 2 · Davi", webStarts + 1], "Web: Trocar deixa o foco na live nova");
+  await evaluate("window.watch.dispose(); document.getElementById('app-browser-qa').disabled = false; document.getElementById('web-browser-qa').disabled = true; true");
+
   return { layouts, checks: [
     "Mistura: uma live usa só o volume individual; a dupla começa com 100 · 0 na live selecionada",
     "Mistura: volume efetivo = mistura × volume individual em 100/0, 70/30, 50/50 e 0/100",
@@ -222,6 +250,7 @@ export async function checkMix({ evaluate, send, viewport, output }) {
     "Mistura: destaque, D, seleção, foco e divisor não alteram a mistura nem os MediaStreams",
     "Mistura: M silencia só a selecionada; som bloqueado avisa só com parte na mistura e libera no clique",
     "Mistura: terceira live abre o limite com Trocar por live; Cancelar e Esc mantêm as duas sem nova conexão",
+    "Mistura: depois de Cancelar, Esc ou Trocar no limite, o foco fica na tela selecionada, no app e no viewer web",
     "Mistura: Trocar substitui só a escolhida, com duas conexões; live sem áudio mostra Sem áudio",
     "Mistura: fechar uma devolve o volume individual sem gravar a mistura; reabrir começa de novo",
     "Mistura: popover inteiro na janela em 1440 × 900 e 860 × 560 nos três temas",

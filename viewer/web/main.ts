@@ -99,7 +99,8 @@ async function showWorkspace(): Promise<void> {
     } else {
       showWatching();
     }
-    history.replaceState(null, "", `/watch?u=${encodeURIComponent(stream.username)}`);
+    // Com duas lives, a terceira espera o diálogo de limite; Cancelar deixa a URL na live que já estava.
+    if (watchPanel.actionLabel(stream.username) === "Voltar à transmissão") history.replaceState(null, "", `/watch?u=${encodeURIComponent(stream.username)}`);
   }
   back.addEventListener("click", showDirectory);
   const logout = el("button", { class: "btn ghost sm", type: "button", textContent: "Sair" });
