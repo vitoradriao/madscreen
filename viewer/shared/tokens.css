@@ -319,3 +319,4 @@ input[type="checkbox"] { accent-color: var(--accent); }
 body { font-feature-settings: normal; }
 :root :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 [data-theme="contrast"] :focus-visible { outline-width: 3px; }
+[data-theme="contrast"] .menu-item:focus-visible { outline-offset: -3px; }
