@@ -507,7 +507,8 @@ type WatchedFriend = Pick<FriendView, "username" | "displayName"> & Partial<Pick
 export interface WatchPanel {
   getDiagnostics(): ReturnType<WatchSession["getDiagnostics"]> | null;
   root: HTMLElement;
-  setBackgroundMuted(muted: boolean): void;
+  /** Parte desta live na mistura de duas (0 a 1); null fora da mistura usa só o volume individual. */
+  setMix(gain: number | null): void;
   watch(friend: WatchedFriend): void;
   stop(): void;
   dispose(): void;
@@ -541,6 +542,8 @@ export interface WatchOptions {
   preview?: boolean;
   /** Espera após "ended" antes de sair sozinho; uma nova geração dentro dela reconecta. */
   endedLeaveMs?: number;
+  /** Chip de som da mistura: "Ouvir esta" (parte zero) ou abrir a Mistura do som. */
+  onMixChip?(silent: boolean): void;
 }
 
 const ENDED_LEAVE_MS = 10_000;
@@ -589,7 +592,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   let selfView = options.preview === true;
   let autoplayBlocked = false;
   let playAttempt = 0;
-  let backgroundMuted = false;
+  let mixGain: number | null = null;
   let hasPlayed = false;
   let displayName = "transmissão";
   let watchingUser = "";
@@ -671,6 +674,8 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   const level = el("span", { class: "volume-value", ariaHidden: "true" });
   const mute = el("button", { class: "btn", type: "button" });
   const unlock = el("button", { class: "audio-unlock", type: "button", hidden: true }, svg(icon("volumeOff", "sm")), "Clique para ativar o som");
+  const mixChip = el("button", { class: "btn sm watch-mix-chip", type: "button", hidden: true });
+  mixChip.addEventListener("click", () => options.onMixChip?.(mixGain === 0));
   const popout = el("button", { class: "btn", type: "button", title: "Mini-player", ariaLabel: "Mini-player", hidden: !options.popout }, svg(icon("miniPlayer")), el("span", { class: "control-label" }, "Mini-player"));
   const resolution = el("span", { class: "watch-resolution mono" }, "Auto");
   const alongside = el("button", { class: "btn watch-alongside", type: "button", title: "Assistir outra ao lado (L)", ariaLabel: "Assistir outra ao lado", ariaExpanded: "false" },
@@ -710,6 +715,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   const playerTop = el("div", { class: "player-top" }, who, spectators);
   stage.append(playerTop, unlock, controls, picker, shortcuts);
   popout.setAttribute("data-main-window-only", "");
+  mixChip.setAttribute("data-main-window-only", "");
   info.setAttribute("data-main-window-only", "");
   popout.addEventListener("click", async () => {
     if (!options.popout || !session || popout.disabled) return;
@@ -737,12 +743,24 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   /** Aplica volume e mudo ao <video>; sem interação prévia o navegador exige manter mudo. */
   const applyAudio = (): void => {
     const allowed = soundAllowed();
-    video.volume = audioPref.volume;
-    video.muted = selfView || backgroundMuted || !audioPresent || audioPref.muted || !allowed || autoplayBlocked;
-    unlock.hidden = selfView || backgroundMuted || !audioPresent || audioPref.muted || audioPref.volume === 0 || (allowed && !autoplayBlocked);
+    // A mistura multiplica o volume individual sem alterá-lo; parte zero equivale a fora da mistura.
+    const outOfMix = mixGain === 0;
+    video.volume = audioPref.volume * (mixGain ?? 1);
+    video.muted = selfView || outOfMix || !audioPresent || audioPref.muted || !allowed || autoplayBlocked;
+    unlock.hidden = selfView || outOfMix || !audioPresent || audioPref.muted || audioPref.volume === 0 || (allowed && !autoplayBlocked);
     audioStatus.textContent = selfView ? "Prévia sem som" : !audioPresent ? "Sem faixa de áudio"
-      : backgroundMuted ? "Som só no destaque" : audioPref.volume === 0 ? "Volume zero"
+      : outOfMix ? "Fora da mistura" : audioPref.volume === 0 ? "Volume zero"
         : audioPref.muted ? "Silenciado" : !allowed || autoplayBlocked ? "Ative o som com um clique" : "Som ativo";
+    mixChip.hidden = mixGain === null;
+    if (mixGain !== null) {
+      const share = Math.round(mixGain * 100);
+      const chip = selfView || !audioPresent ? "Sem áudio" : outOfMix ? "Ouvir esta" : `Som ${share} %`;
+      if (mixChip.textContent !== chip) mixChip.textContent = chip;
+      mixChip.disabled = selfView || !audioPresent;
+      mixChip.classList.toggle("louder", share > 50);
+      mixChip.ariaLabel = mixChip.disabled ? `${displayName} sem áudio` : outOfMix ? `Ouvir só ${displayName}`
+        : `Mistura do som: ${displayName} com ${share} %`;
+    }
     const silent = audioPref.muted || audioPref.volume === 0;
     const soundIcon = silent || !audioPresent || selfView ? "volumeOff" : "volume";
     // Não remova o alvo do pointerdown antes de o navegador entregar o click.
@@ -802,7 +820,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   document.addEventListener("keydown", onInteract, true);
   unlock.addEventListener("click", onInteract);
   const leave = el("button", { class: "btn sm", type: "button", textContent: "Sair", title: "Sair desta transmissão", hidden: true });
-  playerTop.append(leave);
+  playerTop.append(mixChip, leave);
   const revealControls = (): void => {
     if (!applied) return;
     stage.classList.remove("watch-idle");
@@ -1018,7 +1036,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
     },
     getDiagnostics: () => session?.getDiagnostics() ?? null,
     root: el("div", { class: "stack fade-in watch-panel" }, el("div", { class: "row between watch-panel-head" }, retry), selfNotice, stage, diagnostics),
-    setBackgroundMuted(muted: boolean) { if (backgroundMuted !== muted) { backgroundMuted = muted; applyAudio(); } },
+    setMix(gain: number | null) { if (mixGain !== gain) { mixGain = gain; applyAudio(); } },
     watch(friend: WatchedFriend) {
       panel.stop();
       watchingUser = friend.username.toLowerCase();
@@ -1127,7 +1145,9 @@ export function createWatchLayout(client: MadClient, options: WatchOptions & {
   };
   let selected = 0;
   let featured: number | null = null;
-  let onlyFeaturedAudio = false;
+  // Parte da Tela 1 na mistura (0 a 100, de 10 em 10); vale só enquanto o mesmo par está aberto.
+  let mix = 100;
+  let limitDialog: HTMLDialogElement | null = null;
   const users: (string | null)[] = [null, null];
   const names: string[] = ["", ""];
   const grid = el("div", { class: "watch-grid" });
@@ -1140,10 +1160,21 @@ export function createWatchLayout(client: MadClient, options: WatchOptions & {
   const add = el("button", { class: "btn sm", type: "button" }, svg(icon("plus", "sm")), "Adicionar transmissão");
   const swap = el("button", { class: "btn sm", type: "button", textContent: "Trocar destaque", title: "Trocar destaque (D)" });
   const equal = el("button", { class: "btn sm", type: "button", textContent: "Lado a lado" });
-  const audioMode = el("input", { type: "checkbox" });
-  const audioLabel = el("label", { class: "row small" }, audioMode, "Som só no destaque");
+  const mixToggle = el("button", { class: "btn sm watch-mix-toggle", type: "button", ariaExpanded: "false", title: "Mistura do som (S alterna entre as duas)" },
+    svg(icon("mixer", "sm")), "Mistura do som");
+  const mixLabels = [el("span"), el("b", { class: "mono" }), el("b", { class: "mono" }), el("span")] as const;
+  const mixValues = el("span", { class: "small muted watch-mix-values" }, mixLabels[0], " ", mixLabels[1], " · ", mixLabels[2], " ", mixLabels[3]);
+  const mixSlider = el("input", { class: "watch-mix-slider", type: "range", min: "0", max: "100", step: "10" });
+  const mixEnds = [el("span", { class: "watch-mix-end" }), el("span", { class: "watch-mix-end" })] as const;
+  const mixPresets = [0, 1, 2].map(() => el("button", { class: "btn sm", type: "button" }));
+  const mixPopover = el("div", { class: "watch-mix", role: "group", ariaLabel: "Mistura do som", hidden: true },
+    el("div", { class: "row between" }, el("strong", {}, "Mistura do som"), mixValues),
+    el("div", { class: "row watch-mix-range" }, mixEnds[0], mixSlider, mixEnds[1]),
+    el("div", { class: "watch-mix-presets" }, ...mixPresets),
+    el("span", { class: "small muted" }, el("kbd", { class: "kbd" }, "←"), " ", el("kbd", { class: "kbd" }, "→"), " ajustam de 10 em 10 ",
+      el("kbd", { class: "kbd" }, "S"), " alterna entre as duas"));
   add.addEventListener("click", () => options.onAdd?.());
-  const hint = el("p", { class: "small faint", textContent: "Com duas transmissões abertas, a próxima substitui a tela selecionada." });
+  const hint = el("p", { class: "small faint", textContent: "Atalhos: D destaque, S som entre as duas, M silenciar, F tela cheia." });
   const root = el("div", { class: "watch-layout stack", tabIndex: -1 }, controls, hint, grid);
   // Fração do espaço da Tela 1; o destaque é só a tela maior. Arrastar o divisor ajusta livremente.
   let ratio = 0.5;
@@ -1172,10 +1203,11 @@ export function createWatchLayout(client: MadClient, options: WatchOptions & {
     grid.classList.toggle("split", count === 2);
     grid.classList.toggle("featured-first", count === 2 && featured === 0);
     grid.classList.toggle("featured-second", count === 2 && featured === 1);
-    swap.hidden = equal.hidden = audioLabel.hidden = count < 2;
+    swap.hidden = equal.hidden = mixToggle.hidden = count < 2;
+    if (count < 2) closeMix(false);
+    else syncMix();
     equal.setAttribute("aria-pressed", String(featured === null));
     hint.hidden = count < 2;
-    hint.textContent = "A próxima transmissão substitui a tela marcada. Atalhos: D destaque, M som, F tela cheia.";
     add.hidden = count === 0 || !options.onAdd;
     for (let index = 0; index < 2; index++) {
       slots[index]!.hidden = users[index] === null;
@@ -1187,7 +1219,7 @@ export function createWatchLayout(client: MadClient, options: WatchOptions & {
       else selectors[index]!.removeAttribute("aria-pressed");
       selectors[index]!.setAttribute("aria-label", `Selecionar Tela ${index + 1}: ${names[index]}${index === selected ? " (selecionada)" : ""}`);
       slots[index]!.setAttribute("aria-label", `Tela ${index + 1}: ${names[index]}${index === selected ? " (selecionada)" : ""}`);
-      panels[index]!.setBackgroundMuted(count === 2 && onlyFeaturedAudio && index !== (featured ?? selected));
+      panels[index]!.setMix(count === 2 ? (index === 0 ? mix : 100 - mix) / 100 : null);
       const channel = channelAt(index);
       const live = channel ? channel.live.find(friend => friend.username.toLowerCase() === users[index])?.live : friends[index]?.live;
       panels[index]!.setImmersive(immersive && users[index] !== null, channel?.name ?? destinations[index]?.channelName, live ?? null);
@@ -1235,16 +1267,68 @@ export function createWatchLayout(client: MadClient, options: WatchOptions & {
     setRatio(event.key === "Home" ? MIN_RATIO : event.key === "End" ? MAX_RATIO : ratio + step!);
     update();
   });
-  audioMode.addEventListener("change", () => { onlyFeaturedAudio = audioMode.checked; update(); });
+  // Mistura do som: só ajusta os ganhos dos dois <video>; seleção, destaque e divisor não a alteram.
+  const syncMix = (): void => {
+    [names[0]!, String(mix), String(100 - mix), names[1]!].forEach((text, index) => {
+      if (mixLabels[index]!.textContent !== text) mixLabels[index]!.textContent = text;
+    });
+    mixSlider.value = String(100 - mix);
+    mixSlider.ariaValueText = `${names[0]} ${mix} %, ${names[1]} ${100 - mix} %`;
+    mixPresets.forEach((button, index) => {
+      const label = index === 0 ? `Só ${names[0]}` : index === 1 ? "Meio a meio" : `Só ${names[1]}`;
+      if (button.textContent !== label) button.textContent = label;
+      button.setAttribute("aria-pressed", String(mix === [100, 50, 0][index]));
+    });
+  };
+  const setMix = (value: number): void => {
+    const next = Math.min(100, Math.max(0, Math.round(value / 10) * 10));
+    if (next !== mix) { mix = next; update(); }
+  };
+  /** S toca sozinha a live que soa menos; em meio a meio, a selecionada. */
+  const toggleSolo = (): void => setMix(mix > 50 ? 0 : mix < 50 ? 100 : selected === 0 ? 100 : 0);
+  const onMixPointer = (event: PointerEvent): void => {
+    // O botão e os chips alternam o popover no clique; fechar aqui o reabriria.
+    if (!(event.target instanceof Element && root.contains(event.target) && event.target.closest(".watch-mix, .watch-mix-toggle, .watch-mix-chip"))) closeMix(false);
+  };
+  const closeMix = (restoreFocus: boolean): void => {
+    if (mixPopover.hidden) return;
+    mixPopover.hidden = true;
+    mixToggle.ariaExpanded = "false";
+    document.removeEventListener("pointerdown", onMixPointer, true);
+    if (restoreFocus) mixToggle.focus();
+  };
+  const openMix = (): void => {
+    if (users.filter(Boolean).length !== 2) return;
+    mixEnds.forEach((end, index) => {
+      const friend = friends[index]!;
+      end.replaceChildren(avatar({ ...friend, id: friend.id ?? friend.username, avatar: friend.avatar ?? null }));
+    });
+    syncMix();
+    mixPopover.hidden = false;
+    mixToggle.ariaExpanded = "true";
+    document.addEventListener("pointerdown", onMixPointer, true);
+    mixSlider.focus();
+  };
+  mixToggle.addEventListener("click", () => mixPopover.hidden ? openMix() : closeMix(true));
+  mixSlider.addEventListener("input", () => setMix(100 - Number(mixSlider.value)));
+  mixPresets.forEach((button, index) => button.addEventListener("click", () => setMix([100, 50, 0][index]!)));
+  mixPopover.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeMix(true);
+  });
   const onLayoutKey = (event: KeyboardEvent): void => {
-    if (event.key.toLowerCase() !== "d" || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
+    const key = event.key.toLowerCase();
+    if ((key !== "d" && key !== "s") || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
       !root.isConnected || root.closest("[hidden]") || document.fullscreenElement ||
       users.filter(Boolean).length !== 2 || (options.keyboardActive && !options.keyboardActive())) return;
     const target = event.target;
-    if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+    if (target instanceof HTMLElement && target !== mixSlider && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
     if (target instanceof HTMLElement && target.closest(".watch-layout") && !root.contains(target)) return;
     event.preventDefault();
-    swapFeature();
+    if (key === "s") toggleSolo();
+    else swapFeature();
   };
   document.addEventListener("keydown", onLayoutKey);
   for (let index = 0; index < 2; index++) {
@@ -1263,6 +1347,7 @@ export function createWatchLayout(client: MadClient, options: WatchOptions & {
       } } : {}),
       // A ajuda abre do lado oposto ao da pessoa, para que o vídeo e os controles dela continuem à vista.
       onHelpShown: () => { helpHost.dataset.side = index === 1 && users.every(Boolean) ? "start" : "end"; },
+      onMixChip: silent => silent ? setMix(index === 0 ? 100 : 0) : mixPopover.hidden ? openMix() : closeMix(true),
       ...(options.popout ? { popout: options.popout } : {}),
       ...(options.toggleFullscreen ? { toggleFullscreen: options.toggleFullscreen } : {}),
       ...(options.preview !== undefined ? { preview: options.preview } : {}),
@@ -1302,7 +1387,7 @@ export function createWatchLayout(client: MadClient, options: WatchOptions & {
   }
   // A ajuda fica sobre as telas, sem cobrir a barra de troca e destaque, e vem depois delas no foco.
   grid.append(helpHost);
-  controls.append(selection, el("div", { class: "row wrap watch-layout-actions" }, swap, equal, audioLabel, add));
+  controls.append(selection, el("div", { class: "row wrap watch-layout-actions" }, swap, equal, mixToggle, add, mixPopover));
   update();
   const layout: WatchLayout = {
     setExpanded(value) { expanded = value; update(); },
@@ -1313,33 +1398,74 @@ export function createWatchLayout(client: MadClient, options: WatchOptions & {
     actionLabel(username) {
       if (users.includes(username.toLowerCase())) return "Voltar à transmissão";
       const count = users.filter(Boolean).length;
-      return count === 0 ? "Assistir" : count === 1 ? "Assistir ao lado" : "Substituir tela selecionada";
+      return count === 0 ? "Assistir" : count === 1 ? "Assistir ao lado" : "Trocar por uma das duas";
     },
     watch(friend) {
-      const username = friend.username.toLowerCase();
-      const existing = users.indexOf(username);
-      if (existing >= 0) { selected = existing; update(); return; }
-      const empty = users.indexOf(null);
-      if (empty >= 0) selected = empty;
-      users[selected] = username;
-      names[selected] = friend.displayName;
-      friends[selected] = friend;
-      destinations[selected] = null;
-      if (options.onBack && friend.live?.destination?.kind !== "direct") {
-        const target = friend.live?.destination;
-        for (const server of directory ?? []) {
-          const channel = server.channels.find(item => target?.kind === "channel" ? item.id === target.channelId
-            : item.live.some(stream => stream.username.toLowerCase() === username));
-          if (!channel) continue;
-          destinations[selected] = { serverId: server.id, serverName: server.name, channelId: channel.id, channelName: channel.name };
-          break;
-        }
-      }
-      panels[selected]!.watch(friend);
-      update();
+      if (!users.includes(null) && !users.includes(friend.username.toLowerCase())) return askSwap(friend);
+      place(friend, users.indexOf(null));
     },
-    stop() { users.fill(null); destinations.fill(null); friends.fill(null); panels.forEach(panel => panel.stop()); selected = 0; update(); },
-    dispose() { document.removeEventListener("keydown", onLayoutKey); users.fill(null); panels.forEach(panel => panel.dispose()); update(); },
+    stop() { limitDialog?.close(); users.fill(null); destinations.fill(null); friends.fill(null); panels.forEach(panel => panel.stop()); selected = 0; update(); },
+    dispose() {
+      limitDialog?.close();
+      closeMix(false);
+      document.removeEventListener("keydown", onLayoutKey);
+      users.fill(null); panels.forEach(panel => panel.dispose()); update();
+    },
   };
+  /** Abre a live na tela indicada; com a outra tela ocupada, a mistura do novo par começa só nela. */
+  function place(friend: WatchedFriend, index: number): void {
+    const username = friend.username.toLowerCase();
+    const existing = users.indexOf(username);
+    if (existing >= 0) { selected = existing; update(); return; }
+    selected = index;
+    if (users[1 - index]) mix = index === 0 ? 100 : 0;
+    users[selected] = username;
+    names[selected] = friend.displayName;
+    friends[selected] = friend;
+    destinations[selected] = null;
+    if (options.onBack && friend.live?.destination?.kind !== "direct") {
+      const target = friend.live?.destination;
+      for (const server of directory ?? []) {
+        const channel = server.channels.find(item => target?.kind === "channel" ? item.id === target.channelId
+          : item.live.some(stream => stream.username.toLowerCase() === username));
+        if (!channel) continue;
+        destinations[selected] = { serverId: server.id, serverName: server.name, channelId: channel.id, channelName: channel.name };
+        break;
+      }
+    }
+    panels[selected]!.watch(friend);
+    update();
+  }
+  /** Limite de duas lives (tela 22): Trocar diz qual reprodução sai; Cancelar mantém as duas. */
+  function askSwap(friend: WatchedFriend): void {
+    limitDialog?.close();
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = el("dialog", { class: "server-dialog watch-limit" });
+    const titleId = `watch-limit-${crypto.randomUUID()}`;
+    dialog.setAttribute("aria-labelledby", titleId);
+    const cancel = el("button", { class: "btn", type: "button", textContent: "Cancelar" });
+    cancel.addEventListener("click", () => dialog.close());
+    const rows = [0, 1].map(index => {
+      const current = friends[index]!;
+      const trade = el("button", { class: "btn sm", type: "button", textContent: "Trocar", ariaLabel: `Trocar ${names[index]} por ${friend.displayName}` });
+      trade.addEventListener("click", () => { dialog.close(); place(friend, index); });
+      return el("div", { class: "row between watch-limit-row" },
+        el("span", { class: "row" }, avatar({ ...current, id: current.id ?? current.username, avatar: current.avatar ?? null }),
+          el("b", {}, [names[index], current.live?.title].filter(Boolean).join(" · "))), trade);
+    });
+    dialog.append(el("div", { class: "stack" },
+      el("h2", { id: titleId, textContent: "Você já assiste 2 lives" }),
+      el("p", { class: "muted", textContent: `Feche uma para abrir a de ${friend.displayName}. O limite existe para não pesar no seu computador.` }),
+      ...rows, el("div", { class: "row" }, cancel)));
+    dialog.addEventListener("close", () => {
+      if (limitDialog === dialog) limitDialog = null;
+      dialog.remove();
+      if (opener?.isConnected) opener.focus();
+    }, { once: true });
+    limitDialog = dialog;
+    document.body.append(dialog);
+    dialog.showModal();
+    cancel.focus();
+  }
   return layout;
 }

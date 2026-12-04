@@ -202,6 +202,27 @@
 .watch-selector[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 .watch-selector[aria-pressed="true"]:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 .watch-layout-actions .btn[aria-pressed="true"] { background: var(--surface-4); border-color: var(--text-2); }
+/* Mistura do som (tela 08): popover sob o botão e um chip por live com a parte de cada uma. */
+.watch-layout-actions { position: relative; }
+.watch-mix {
+  position: absolute; z-index: var(--z-popover); top: calc(100% + var(--sp-2)); right: 0;
+  display: grid; gap: var(--sp-3); width: min(440px, calc(100vw - var(--sp-6))); padding: var(--sp-4);
+  border: 1px solid var(--border-strong); border-radius: var(--r-lg); background: var(--surface-1); box-shadow: var(--shadow-floating); color: var(--text);
+}
+.watch-mix-values { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.watch-mix-values .mono { color: var(--text); font-variant-numeric: tabular-nums; }
+.watch-mix-range { gap: var(--sp-3); flex-wrap: nowrap; }
+.watch-mix-end .avatar, .watch-limit-row .avatar { width: var(--sp-7); height: var(--sp-7); font-size: var(--fs-xs); }
+.watch-mix-slider {
+  flex: 1; min-width: 0; height: 24px; margin: 0; accent-color: var(--accent); cursor: pointer;
+  background: linear-gradient(var(--border-strong), var(--border-strong)) center / 1px 14px no-repeat;
+}
+.watch-mix-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-1); padding: var(--sp-1); border: 1px solid var(--border); border-radius: var(--r-md); }
+.watch-mix-presets .btn { justify-content: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.watch-mix-presets .btn:not([aria-pressed="true"]) { border-color: transparent; background: transparent; }
+.player-top > .watch-mix-chip { flex: none; font-variant-numeric: tabular-nums; }
+.player-top > .watch-mix-chip.louder { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.watch-limit-row { gap: var(--sp-3); }
 /* Quem está na tela vem antes do estado do som quando falta espaço. */
 .player-top .who h2 { flex: 0 1 auto; }
 .player-top .who > .badge { flex: none; }
