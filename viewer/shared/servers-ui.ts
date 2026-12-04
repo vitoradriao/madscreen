@@ -103,6 +103,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
   document.addEventListener("pointerdown", closeMenus);
   const railItems = ".server-rail > button, .server-add-menu > summary";
   const channelItems = ".channel-pick:not([hidden], :disabled)";
+  const channelFilter = ".channel-filter input";
   const updateFilter = (input: HTMLInputElement) => {
     filterValue = input.value;
     const normalize = (name: string) => name.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
@@ -120,12 +121,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
     closeMenus(event);
     if (event.defaultPrevented || event.isComposing || dialogs.size || !(event.target instanceof HTMLElement)) return;
     const active = event.target;
-    const filter = navigation.querySelector<HTMLInputElement>(".channel-filter input");
-    if (event.ctrlKey && !event.altKey && !event.metaKey && event.key.toLowerCase() === "k" && filter) {
-      event.preventDefault();
-      filter.focus();
-      return;
-    }
+    const filter = navigation.querySelector<HTMLInputElement>(channelFilter);
     if (event.key === "F6" && !event.ctrlKey && !event.altKey && !event.metaKey) {
       const rail = serverRail.querySelector<HTMLElement>('[tabindex="0"]') ?? serverRail.querySelector<HTMLElement>(railItems);
       const side = filter ?? navigation.querySelector<HTMLElement>('.channel-pick[aria-current="true"]:not([hidden], :disabled)') ?? navigation;
@@ -156,6 +152,16 @@ export function createServers(client: MadClient, options: ServerOptions) {
     target?.focus();
     target?.scrollIntoView({ block: "nearest", inline: "nearest" });
   };
+  // A barra de título do app está fora do diretório.
+  const onFilterShortcut = (event: KeyboardEvent): void => {
+    if (event.defaultPrevented || event.isComposing || !event.ctrlKey || event.altKey || event.metaKey || event.key.toLowerCase() !== "k") return;
+    if (dialogs.size || (event.target instanceof Element && event.target.closest("dialog[open]"))) return;
+    const filter = navigation.querySelector<HTMLInputElement>(channelFilter);
+    if (!filter?.getClientRects().length || getComputedStyle(filter).visibility !== "visible") return;
+    event.preventDefault();
+    filter.focus();
+  };
+  document.addEventListener("keydown", onFilterShortcut);
   root.addEventListener("keydown", onKeyDown);
   root.addEventListener("toggle", onMenuToggle, true);
   window.addEventListener("resize", queueMenuLayout);
@@ -456,6 +462,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusKey = active && root.contains(active) ? active.dataset.focuskey : undefined;
     const selection = active instanceof HTMLInputElement ? [active.selectionStart, active.selectionEnd] as const : null;
+    const railScrollTop = serverRail.querySelector<HTMLElement>(".server-rail")?.scrollTop ?? 0;
     const oldScroll = navigation.querySelector<HTMLElement>(".side-channel-scroll");
     const scrollTop = oldScroll?.scrollTop ?? 0;
     const openMenus = new Set([...root.querySelectorAll<HTMLDetailsElement>("details[data-action-menu][open]")].map(menu => menu.dataset.actionMenu));
@@ -506,6 +513,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
       for (const node of stops) node.tabIndex = node === event.target ? 0 : -1;
     });
     serverRail.replaceChildren(el("div", { class: "directory-brand", role: "img", ariaLabel: "madscreen" }, "m."), rail);
+    rail.scrollTop = railScrollTop;
     const serverChannels = server?.channels ?? [];
     if (filterServerId !== serverId) {
       filterServerId = serverId;
@@ -858,6 +866,6 @@ export function createServers(client: MadClient, options: ServerOptions) {
       const retry = button("Tentar novamente", "Carregar servidores novamente", "retry-directory", () => { void run(() => client.servers()); });
       alerts.replaceChildren(banner("error", error instanceof Error ? error.message : "Não foi possível entrar no servidor."), retry);
     },
-    dispose() { friends.dispose(); disposed = true; narrowMembers?.removeEventListener("change", onNarrowMembers); clearTimeout(joinTimer); menuObserver.disconnect(); cancelAnimationFrame(menuFrame); window.removeEventListener("resize", queueMenuLayout); window.removeEventListener("scroll", queueMenuLayout, true); root.removeEventListener("toggle", onMenuToggle, true); document.removeEventListener("pointerdown", closeMenus); root.removeEventListener("keydown", onKeyDown); clearInterval(ageTimer); liveTimes.clear(); watchButtons.clear(); for (const dialog of dialogs) dialog.close(); dialogs.clear(); },
+    dispose() { friends.dispose(); disposed = true; narrowMembers?.removeEventListener("change", onNarrowMembers); clearTimeout(joinTimer); menuObserver.disconnect(); cancelAnimationFrame(menuFrame); window.removeEventListener("resize", queueMenuLayout); window.removeEventListener("scroll", queueMenuLayout, true); root.removeEventListener("toggle", onMenuToggle, true); document.removeEventListener("pointerdown", closeMenus); document.removeEventListener("keydown", onFilterShortcut); root.removeEventListener("keydown", onKeyDown); clearInterval(ageTimer); liveTimes.clear(); watchButtons.clear(); for (const dialog of dialogs) dialog.close(); dialogs.clear(); },
   };
 }

@@ -3,8 +3,8 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export async function checkSidebar({ evaluate, send, viewport, output }) {
-  const mount = (count, lives = 3, app = true) => evaluate(
-    `window.sidebar?.dispose(); window.sidebar = window.mountSidebar(${count}, ${lives}, ${app}); true`
+  const mount = (count, lives = 3, app = true, extraServers = 0) => evaluate(
+    `window.sidebar?.dispose(); window.sidebar = window.mountSidebar(${count}, ${lives}, ${app}, ${extraServers}); true`
   );
   const focused = () => evaluate("document.activeElement.dataset.focuskey || document.activeElement.classList[0]");
   const press = async (key, keyCode, modifiers = 0) => {
@@ -71,6 +71,43 @@ export async function checkSidebar({ evaluate, send, viewport, output }) {
     }
   }
   await evaluate("document.documentElement.dataset.theme = 'dark'");
+  await mount(9);
+  await press("Tab", 9);
+  assert.equal(await focused(), "titlebar-btn");
+  await press("k", 75, 2);
+  const titlebarShortcut = await focused();
+
+  await evaluate(`document.querySelector(".server-view").hidden = true; document.querySelector("#titlebar button").focus()`);
+  await press("k", 75, 2);
+  assert.equal(await focused(), "titlebar-btn", "O atalho deve ignorar o diretório oculto");
+  await evaluate(`document.querySelector(".server-view").hidden = false; window.sidebar.dispose()`);
+  await press("k", 75, 2);
+  assert.equal(await focused(), "titlebar-btn", "O atalho deve sair ao desmontar o diretório");
+
+  const extraServers = 12;
+  await mount(8, 3, true, extraServers);
+  await press("Tab", 9);
+  await press("k", 75, 2);
+  assert.equal(await focused(), "titlebar-btn", "Sem filtro, o atalho não muda o foco");
+  const lastServer = "server-qa-extra-" + extraServers;
+  const railPositions = () => evaluate(`(() => {
+    const rail = document.querySelector(".server-rail");
+    const item = rail.querySelector('[data-focuskey="${lastServer}"]');
+    const area = rail.getBoundingClientRect(), button = item.getBoundingClientRect();
+    return { scrollTop: rail.scrollTop, visible: button.top >= area.top && button.bottom <= area.bottom,
+      focused: item === document.activeElement, selected: item.getAttribute("aria-pressed") === "true" };
+  })()`);
+  assert.equal((await railPositions()).visible, false, "O servidor alvo começa fora da área visível");
+  await evaluate(`document.querySelector(".server-pick[aria-pressed=true]").focus()`);
+  for (let index = 0; index < extraServers + 2; index++) await press("ArrowDown", 40);
+  const beforeEnter = await railPositions();
+  assert.ok(beforeEnter.scrollTop > 0 && beforeEnter.visible && beforeEnter.focused, JSON.stringify(beforeEnter));
+  await press("Enter", 13);
+  const afterEnter = await railPositions();
+  assert.ok(afterEnter.selected && afterEnter.focused, JSON.stringify(afterEnter));
+  assert.deepEqual({ titlebarShortcut, focusedServerVisible: afterEnter.visible },
+    { titlebarShortcut: "channel-filter", focusedServerVisible: true });
+
   await evaluate("document.getElementById('app-browser-qa').disabled = true; document.getElementById('web-browser-qa').disabled = false");
   await mount(14, 3, false);
   assert.ok(await evaluate(`(() => {

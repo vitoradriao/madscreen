@@ -11,7 +11,7 @@ const liveUsers = ["Bruno", "Carol", "Davi", "Edu"].map((name): FriendView => ({
   live: { since: Math.floor(Date.now() / 1000) - 60, title: "Tela compartilhada", viewers: 1 },
 }));
 
-export function mountSidebar(count: number, initialLives: number, app: boolean) {
+export function mountSidebar(count: number, initialLives: number, app: boolean, extraServers = 0) {
   const client = new MadClient(location.origin, { token: "sidebar-fixture", exp: 9999999999, user: owner });
   const watched: string[] = [];
   const directory = createServers(client, {
@@ -55,6 +55,9 @@ export function mountSidebar(count: number, initialLives: number, app: boolean) 
       { ...server, id: "qa-ranked", name: "Ranqueada", channels: [{ id: "0", name: "geral", live: liveUsers.slice(0, 1) }] },
       { ...server, id: "qa-college", name: "Faculdade", channels: [{ id: "0", name: "geral", live: liveUsers.slice(0, 1) }] },
     ];
+    for (let index = 1; index <= extraServers; index++) {
+      otherServers.push({ ...otherServers[0]!, id: "qa-extra-" + index, name: "Servidor " + index });
+    }
     directory.update({ me: owner, friends: [], incoming: [], outgoing: [], servers: [server, ...otherServers] });
   }
   update();

@@ -517,10 +517,6 @@
 /* Abaixo de 960 px os membros flutuam sobre o canal em vez de tomar uma coluna. */
 @media (max-width: 960px) {
   .server-workspace, .server-workspace.members-collapsed { grid-template-columns: var(--rail-w) var(--side-w) minmax(0, 1fr); }
-/* No viewer web, só o diretório ocupa a altura disponível sob o cabeçalho. */
-#app:has(> .web-directory > .server-view) { height: 100%; }
-#app:has(> .web-directory > .server-view) > .topbar { flex: none; }
-#app > .web-directory > .server-view { min-height: 0; }
   .server-workspace > .server-members { grid-column: auto; grid-row: auto; position: absolute; right: 0; top: var(--topbar-h); bottom: 0; width: min(var(--members-w), calc(100% - var(--rail-w))); box-shadow: var(--shadow-floating); }
   .topbar-title p { display: none; }
 }

@@ -405,7 +405,7 @@ try {
     const webCss = await readFile(new URL("web/web.css", import.meta.url), "utf8");
     await evaluate(`(() => { const style = document.createElement('style'); style.id = "web-browser-qa"; style.textContent = ${JSON.stringify(webCss)}; document.head.prepend(style); style.disabled = true; })()`);
     result.sidebarLayouts = await checkSidebar({ evaluate, send, viewport, output });
-    result.checks.push('Rail e lateral com 14 canais: grade, filtro, foco, atalhos e avatares', 'Contorno dos três botões de título inteiro nos três temas');
+    result.checks.push('Rail e lateral com 14 canais: grade, filtro, foco, atalhos e avatares', 'Contorno dos três botões de título inteiro nos três temas', 'Ctrl+K da barra de título foca o filtro visível', 'Enter mantém o servidor focado visível na barra rolada');
     result.checks.push('Menus de servidor, canal, membro e adicionar ficam inteiros, sem contorno nas ações, inclusive após redimensionar');
   }
   await writeFile(path.join(output,"result.json"),JSON.stringify(result,null,2));
