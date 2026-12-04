@@ -40,6 +40,7 @@
   --border-subtle: #ffffff0d;
   --border-strong: #6e727c;
   --border-hover: #a6aab3;
+  --border-on-image: #ffffff66;
   --focus: #f4f5f7;
   --focus-halo: #000000b3;
   --text: #f4f5f7;
@@ -87,6 +88,7 @@
   --border-subtle: #0000000f;
   --border-strong: #73757b;
   --border-hover: #4d4d4d;
+  --border-on-image: #ffffff66;
   --focus: #121316;
   --focus-halo: #000000b3;
   --text: #121316;
@@ -134,6 +136,7 @@
   --border-subtle: #8a8a8a;
   --border-strong: #d4d4d4;
   --border-hover: #ffffff;
+  --border-on-image: #ffffff;
   --focus: #ffffff;
   --focus-halo: #000000;
   --text: #ffffff;

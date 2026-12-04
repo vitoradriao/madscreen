@@ -14,7 +14,7 @@
 - Vazio: ver 20 ("Ninguém ao vivo no # geral").
 - Carregando: ver 06 (esqueleto parado).
 - Sem imagem nova há mais de 30 s: miniatura a 40 % e pílula "Sem imagem nova".
-- Hover na miniatura: borda `#FFFFFF66` e Assistir aparece; foco igual ao hover + anel.
+- Hover na miniatura: borda `border-on-image` e Assistir aparece; foco igual ao hover + anel.
 
 ## Teclado
 F6 pula rail → barra lateral → conteúdo. Setas na lista de canais e de servidores. Enter abre/assiste.

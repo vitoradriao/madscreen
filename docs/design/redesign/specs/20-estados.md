@@ -6,11 +6,12 @@
 
 ## Estrutura
 - A live acabou (resumo + Voltar ao # geral / Assistir Carol).
+- Desfazer: toast "Live encerrada · Desfazer" com contagem de 5 s, o mesmo texto da 11 e do F3.
 - Reconectando (última imagem a 40 %).
 - Imagem pausada (quem assiste não vê a área de trabalho).
 - Sua conexão piorou (aviso no canto da prévia + Baixar para 720p).
 - Ninguém ao vivo (vazio com Compartilhar tela).
-- Desfazer e limite (toasts).
+- Limite de 2 lives (toast com Trocar).
 
 ## Estados
 - Cada estado tem texto útil e uma ação.
