@@ -26,7 +26,6 @@
 .context-actions.menu { position: fixed; z-index: 45; inset: var(--sp-2) auto auto var(--sp-2); width: min(220px, calc(100vw - 2 * var(--sp-2))); min-width: 0; max-height: calc(100vh - 2 * var(--sp-2)); margin: 0; overflow: auto; overscroll-behavior: contain; }
 .server-add-menu > .context-actions { width: min(280px, calc(100vw - 2 * var(--sp-2))); }
 .context-actions .menu-item { height: auto; min-height: 34px; text-align: start; overflow-wrap: anywhere; }
-.context-actions .menu-item:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .context-actions .menu-item:disabled { opacity: var(--disabled); cursor: default; background: transparent; }
 .context-actions .menu-sep { border: 0; }
 .context-actions .menu-label { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3) 0; font-size: var(--fs-sm); font-weight: 600; color: var(--text); }
@@ -162,7 +161,7 @@
 .stage .audio-ctl { display: flex; align-items: center; gap: var(--sp-2); margin-right: auto; padding: 0 var(--sp-3) 0 2px; }
 .stage .audio-ctl .btn { width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: transparent; }
 .stage .audio-ctl .btn:hover:not(:disabled) { background: var(--surface-4); }
-.stage .volume-value { width: 4ch; font-size: var(--fs-xs); font-variant-numeric: tabular-nums; text-align: end; }
+.stage .volume-value { width: 4ch; font-family: var(--font-mono); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; text-align: end; }
 .stage .audio-ctl .volume {
   appearance: none; width: clamp(64px, 10cqi, 132px); height: 32px; margin: 0; padding: 0; opacity: 1;
   background: linear-gradient(to right, var(--accent) var(--volume-level), var(--border-strong) var(--volume-level)) center / 100% 4px no-repeat;
@@ -171,7 +170,6 @@
 .stage .volume::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; border-radius: 50%; background: var(--accent); }
 .stage .volume::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: var(--accent); }
 .stage .audio-ctl .volume:disabled { opacity: var(--disabled); cursor: default; }
-.stage .volume:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 @media (forced-colors: active) { .stage .audio-ctl .volume { appearance: auto; } .stage .volume::-webkit-slider-thumb { appearance: auto; } }
 .stage .player-stats { color: var(--text-2); font-size: var(--fs-xs); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .watch-compact .stage .player-stats { display: none; }
@@ -269,7 +267,6 @@
 .banner.error { border: 2px solid var(--text); }
 .login-body .lead { margin-top: var(--sp-4); font-size: var(--fs-lg); }
 .pk-dialog { width: min(900px, 100%); }
-:where(button, input, select, textarea, summary, a):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 @media (hover: none) { .player-top, .stage .controls { opacity: 1; } }
 @media (max-width: 1100px) {
   .server-navigation.topbar { padding-inline: var(--sp-4); gap: var(--sp-2); }
@@ -404,7 +401,7 @@
 .dock-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
 .share-dock.on .dock-dot { background: var(--live); box-shadow: 0 0 0 4px color-mix(in srgb, var(--live) 22%, transparent); animation: dock-pulse 2s ease-out infinite; }
 @keyframes dock-pulse { 50% { box-shadow: 0 0 0 6px transparent; } }
-.dock-age { flex: none; margin-left: auto; color: var(--live-text); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.dock-age { flex: none; font-family: var(--font-mono); margin-left: auto; color: var(--live-text); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .share-dock > p { margin: 0 0 var(--sp-1); font-size: var(--fs-xs); line-height: 1.45; }
 .share-dock > .btn.block { height: 34px; }
 .dock-controls { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }

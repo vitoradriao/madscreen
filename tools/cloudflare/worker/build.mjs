@@ -29,20 +29,18 @@ if (hasWeb) {
   });
   js = result.outputFiles[0].text;
 }
-const [html, tokens, webCss, font] = await Promise.all([
+const [html, tokens, webCss] = await Promise.all([
   optional(new URL("web/index.html", viewer)),
   optional(new URL("shared/tokens.css", viewer)),
   optional(new URL("web/web.css", viewer)),
-  optional(new URL("shared/fonts/inter-latin.woff2", viewer), null),
 ]);
-// Resolve os componentes importados e incorpora a mesma Inter local do app.
+// Resolve os componentes importados e incorpora as mesmas fontes Geist do app.
 const bundledTokens = tokens ? await readCss(new URL("shared/tokens.css", viewer)) : "";
 const placeholder = '<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>madscreen</title><p>Viewer indisponível neste build.</p></html>';
 const assets = {
   html: html ?? placeholder,
   js,
   css: `${bundledTokens}\n${webCss ?? ""}`,
-  fontBase64: font ? font.toString("base64") : "",
   // WSORIGIN é trocado pelo origin do Worker (wss://host) ao servir a página.
   csp: "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self' data:; img-src 'self' data: blob: https://cdn.discordapp.com https://lh3.googleusercontent.com; media-src 'self' blob: mediastream:; worker-src 'self' blob:; connect-src 'self' WSORIGIN SFUORIGINS; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 };

@@ -50,10 +50,6 @@ function secure(response: Response, origin: string | null): Response {
   return result;
 }
 
-function bytesFromBase64(value: string): Uint8Array {
-  return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
-}
-
 function staticAsset(url: URL, env: Env): Response | null {
   const path = url.pathname;
   let mediaOrigins = "";
@@ -70,9 +66,6 @@ function staticAsset(url: URL, env: Env): Response | null {
   if (WEB_PATHS.has(path) || path.startsWith("/i/")) return new Response(webAssets.html, { headers: page });
   if (path === "/web.js") return new Response(webAssets.js, { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store" } });
   if (path === "/web.css") return new Response(webAssets.css, { headers: { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "no-store" } });
-  if (path === "/fonts/inter.woff2") {
-    return new Response(bytesFromBase64(webAssets.fontBase64), { headers: { "Content-Type": "font/woff2", "Cache-Control": "public, max-age=31536000, immutable" } });
-  }
   return null;
 }
 

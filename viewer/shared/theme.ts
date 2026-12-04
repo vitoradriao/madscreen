@@ -24,6 +24,6 @@ export function setTheme(theme: Theme): void {
 
 export function initializeTheme(): void {
   let theme: Theme = 'dark';
-  try { const saved = localStorage.getItem(key); if (valid(saved)) theme = saved; } catch { /* Grafite sem armazenamento. */ }
+  try { const saved = localStorage.getItem(key); if (valid(saved)) theme = saved; } catch { /* Cinema sem armazenamento. */ }
   applyTheme(theme);
 }
