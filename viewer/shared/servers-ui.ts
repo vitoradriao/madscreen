@@ -1001,6 +1001,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
     },
     root,
     show: refreshWatchActions,
+    focusWatchReturn(friendId?: string) { restoreFocus(friendId ? "watch-" + friendId : ""); },
     update(next: Snapshot) { if (disposed) return; snapshot = next; if (next.destination) { friendsHome = false; serverId = next.destination.serverId; channelId = next.destination.channelId; } render(); },
     select(target: InviteDestination) { friendsHome = false; serverId = target.serverId; channelId = target.channelId; remember(); render(); },
     setConnected(connected: boolean) { friends.setConnected(connected); connection.hidden = connected; connection.textContent = "Sem conexão. Tentando reconectar…"; },

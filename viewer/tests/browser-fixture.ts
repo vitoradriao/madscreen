@@ -1,5 +1,6 @@
 import { mountChannel } from "./channel-fixture";
 import { mountSidebar } from "./sidebar-fixture";
+import { mountWatch } from "./watch-fixture";
 import { checkFriends } from "./friends-fixture";
 import { createLogin, createWatchLayout } from "../shared/ui";
 import { showTrayNotice } from "../../apps/madscreen-app/src/tray-notice";
@@ -20,7 +21,14 @@ import { Room, RoomEvent, publication, track } from "./fake-sdk.mjs";
 import { icon } from "../shared/icons";
 import { currentTheme, initializeTheme, setTheme } from "../shared/theme";
 
-Object.assign(window, { mountSidebar, mountChannel });
+Object.assign(window, { mountSidebar, mountChannel, mountWatch: (app: boolean) => mountWatch(app, {
+  client, sendTracks,
+  room: owner => Room.instances.findLast((item: any) => item.connection?.token === owner),
+  // O canvas só gera quadro novo quando é redesenhado.
+  paint: () => { context.fillStyle = "#1a1a1a"; context.fillRect(0, 0, 1, 1); },
+  message:(owner, data) => Socket.instances.findLast(socket => new URL(socket.url).searchParams.get("owner") === owner)!.onmessage({ data: JSON.stringify(data) }),
+  starts: owner => requests.filter(item => item.path === "/api/watch/start" && item.body.owner === owner).length,
+}) });
 
 const checks: string[] = [];
 const check = (condition: unknown, name: string): void => { if (!condition) throw new Error(name); checks.push(name); };
@@ -124,7 +132,7 @@ try {
   await checkMiniPlayer(check, flush);
   const appSession=appClient.session,appRequest=appClient.request,appIce=appClient.iceServers;
   appClient.session=client.session;appClient.request=client.request.bind(client);appClient.iceServers=client.iceServers.bind(client);
-  const watchView=createWatchView(()=>watchView.show?.());
+  const watchView=createWatchView(()=>watchView.show?.(),()=>{},()=>{});
   document.body.append(watchView.root,watchView.compact);
   try {
     watchView.show?.();watchView.watch({username:'compact-test',displayName:'Nome do compacto'});await flush();
