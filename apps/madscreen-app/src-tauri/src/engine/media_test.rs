@@ -93,11 +93,11 @@ fn real_sfu_quality_source_and_rollback() -> Result<(), Box<dyn std::error::Erro
         let deadline = Instant::now() + Duration::from_secs(120);
         let mut result = None;
         while Instant::now() < deadline {
-            if let Ok(bytes) = std::fs::read(directory.join("popout-result.json")) {
-                if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                    result = Some(value);
-                    break;
-                }
+            if let Ok(bytes) = std::fs::read(directory.join("popout-result.json"))
+                && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            {
+                result = Some(value);
+                break;
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -327,12 +327,11 @@ fn network_condition(
     )?;
     let deadline = Instant::now() + Duration::from_secs(4);
     loop {
-        if let Ok(file) = File::open(directory.join("network-applied.json")) {
-            if let Ok(value) = serde_json::from_reader::<_, serde_json::Value>(file) {
-                if value["sequence"] == sequence {
-                    return Ok(());
-                }
-            }
+        if let Ok(file) = File::open(directory.join("network-applied.json"))
+            && let Ok(value) = serde_json::from_reader::<_, serde_json::Value>(file)
+            && value["sequence"] == sequence
+        {
+            return Ok(());
         }
         if Instant::now() >= deadline {
             return Err("Condicionador UDP não confirmou operação".into());

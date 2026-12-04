@@ -2,7 +2,7 @@
 name = "madscreen-app"
 version = "0.1.30"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "madscreen: compartilhamento de tela de baixa latencia"
 license = "GPL-3.0-or-later"
 publish = false
@@ -34,7 +34,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
-tauri-plugin-updater = "2"
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "system-proxy"] }
 tauri-plugin-process = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
