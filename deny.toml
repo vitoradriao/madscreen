@@ -1,0 +1,41 @@
+# Política de dependências verificada por `cargo deny check` (local e no CI).
+# Documentação: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# O app roda no Windows; a lógica pura também compila no Linux.
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+# Alertas do RustSec. Mudam sem commit nosso, por isso o CI não reprova o PR por eles.
+yanked = "warn"
+ignore = []
+
+[licenses]
+# Somente licenças compatíveis com GPL-3.0-or-later (ver CONTRIBUTING.md).
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "GPL-3.0-or-later",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+# Os crates do workspace se referenciam por `path` sem versão; isso conta como wildcard.
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

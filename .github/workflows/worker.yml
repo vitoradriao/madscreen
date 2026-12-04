@@ -1,17 +1,8 @@
 name: Worker e viewer web
 
+# Só manual: o GitHub Actions tem limite de gastos. A verificação de cada PR é local (AGENTS.md).
 on:
-  push:
-    branches: [main]
-    paths:
-      - "tools/cloudflare/worker/**"
-      - "viewer/**"
-      - ".github/workflows/worker.yml"
-  pull_request:
-    paths:
-      - "tools/cloudflare/worker/**"
-      - "viewer/**"
-      - ".github/workflows/worker.yml"
+  workflow_dispatch:
 
 jobs:
   check:
