@@ -16,6 +16,7 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 .titlebar-btn.close:hover { background: var(--accent); color: var(--accent-fg); }
 /* O anel externo seria cortado na borda da janela. */
 :root .titlebar-btn:focus-visible { outline-offset: -2px; }
+:root[data-theme="contrast"] .titlebar-btn:focus-visible { outline-offset: -3px; }
 
 /* ---- estrutura ---- */
 .shell { display: grid; grid-template-columns: 76px minmax(0, 1fr); height: 100%; }
