@@ -6,6 +6,20 @@ on:
   pull_request:
 
 jobs:
+  # Política de dependências (deny.toml). Alertas do RustSec aparecem sem mudança no código,
+  # por isso só avisam; licenças, bans e origens reprovam o PR.
+  deny:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        checks: [advisories, "bans licenses sources"]
+    continue-on-error: ${{ matrix.checks == 'advisories' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check ${{ matrix.checks }}
+
   check:
     runs-on: windows-latest
     steps:
