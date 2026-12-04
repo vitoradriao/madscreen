@@ -102,6 +102,25 @@ export function mountWatch(app: boolean, media: WatchMedia) {
     paint: media.paint,
     message: media.message,
     starts: media.starts,
+    /** O mini-player real do app abre num iframe no lugar da janela do Tauri; devolve a limpeza. */
+    stubMiniPlayer() {
+      const globals = window as Window & { __TAURI_INTERNALS__?: object; __TAURI_EVENT_PLUGIN_INTERNALS__?: object };
+      const saved = { open: window.open, internals: globals.__TAURI_INTERNALS__, events: globals.__TAURI_EVENT_PLUGIN_INTERNALS__ };
+      const frame = document.createElement("iframe");
+      frame.className = "qa-mini";
+      // À vista nas capturas, como a janela flutuante do mini-player.
+      frame.style.cssText = "position:fixed;right:16px;top:64px;width:640px;height:360px;z-index:100;border:1px solid #888";
+      document.body.append(frame);
+      globals.__TAURI_INTERNALS__ = { invoke: async () => 0, transformCallback: () => 0, metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } } };
+      globals.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+      window.open = (() => ({ get document() { return frame.contentDocument; }, closed: false })) as unknown as typeof window.open;
+      return () => {
+        window.open = saved.open;
+        globals.__TAURI_INTERNALS__ = saved.internals;
+        globals.__TAURI_EVENT_PLUGIN_INTERNALS__ = saved.events;
+        frame.remove();
+      };
+    },
     /** O próximo play() falha como na política de autoplay; a nova tentativa mudo funciona. */
     blockAutoplay() {
       HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {

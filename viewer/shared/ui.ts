@@ -594,6 +594,8 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   let displayName = "transmissão";
   let watchingUser = "";
   let immersive = false;
+  let applied = false;
+  let channelName: string | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let idleDelay = 0;
   const audioStatus = el("span", { class: "small faint", textContent: "Sem áudio" });
@@ -802,7 +804,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   const leave = el("button", { class: "btn sm", type: "button", textContent: "Sair", title: "Sair desta transmissão", hidden: true });
   playerTop.append(leave);
   const revealControls = (): void => {
-    if (!immersive) return;
+    if (!applied) return;
     stage.classList.remove("watch-idle");
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
@@ -822,7 +824,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   };
   const choices = () => options.immersive?.channel()?.live.filter(friend => friend.username.toLowerCase() !== watchingUser) ?? [];
   const togglePicker = (): void => {
-    if (!immersive || !options.immersive) return;
+    if (!applied || !options.immersive) return;
     if (!picker.hidden) return closePicker(true);
     pickerTitle.textContent = `Abrir ao lado de ${displayName}`;
     picker.ariaLabel = pickerTitle.textContent;
@@ -850,7 +852,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   };
   alongside.addEventListener("click", togglePicker);
   const onWatchPointer = (event: PointerEvent): void => {
-    if (!immersive) return;
+    if (!applied) return;
     if (stage.contains(event.target as Node) || (event.target instanceof Element && event.target.closest("#titlebar"))) revealControls();
     if (event.type === "pointerdown" && !picker.contains(event.target as Node) && !alongside.contains(event.target as Node)) closePicker(false);
   };
@@ -885,7 +887,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
     const key = event.key.toLowerCase();
     if (event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey || !stage.isConnected || stage.closest("[hidden]")) return;
     const target = event.target;
-    if (immersive) {
+    if (applied) {
       if (key === "tab") revealControls();
       if (key === "escape") {
         event.preventDefault();
@@ -896,7 +898,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
         return;
       }
     }
-    if (key !== "f" && key !== "m" && (!immersive || (key !== "i" && key !== "l"))) return;
+    if (key !== "f" && key !== "m" && (!applied || (key !== "i" && key !== "l"))) return;
     if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
     if (target instanceof HTMLElement && target.closest(".watch-panel") && !stage.parentElement?.contains(target)) return;
     revealControls();
@@ -966,38 +968,49 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   const revealTitlebarFocus = (event: FocusEvent): void => {
     if (event.target instanceof Element && event.target.closest("#titlebar")) revealControls();
   };
+  const syncLeave = (): void => {
+    if (!applied) {
+      leave.textContent = "Sair";
+      leave.ariaLabel = `Sair da transmissão: ${displayName}`;
+      return;
+    }
+    const back = channelName ? `# ${channelName}` : "Voltar";
+    if (leave.textContent !== back) leave.replaceChildren(svg(icon("arrowLeft", "sm")), back);
+    leave.ariaLabel = channelName ? `Voltar ao canal ${channelName}` : "Voltar aos canais";
+  };
+  /** O layout pede o modo imersivo; ele só vale com o palco na janela principal (fora do mini-player). */
+  const syncImmersive = (): void => {
+    const active = immersive && stage.parentElement === panel.root;
+    if (active === applied) return;
+    applied = active;
+    stage.classList.toggle("watch-immersive-stage", active);
+    for (const node of [controls, leave, who, spectators]) node.classList.toggle("glass", active);
+    if (active) {
+      const idle = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--controls-idle"));
+      idleDelay = Number.isFinite(idle) ? idle : 2500;
+      document.addEventListener("pointermove", onWatchPointer);
+      document.addEventListener("pointerdown", onWatchPointer);
+      document.addEventListener("focusin", revealTitlebarFocus);
+      document.addEventListener("focusout", revealTitlebarFocus);
+      revealControls();
+    } else {
+      clearTimeout(idleTimer);
+      closePicker(false);
+      stage.classList.remove("watch-idle");
+      document.removeEventListener("pointermove", onWatchPointer);
+      document.removeEventListener("pointerdown", onWatchPointer);
+      document.removeEventListener("focusin", revealTitlebarFocus);
+      document.removeEventListener("focusout", revealTitlebarFocus);
+    }
+    syncLeave();
+  };
   const panel: WatchPanel & { setImmersive(active: boolean, channelName: string | undefined, live: FriendView["live"]): void } = {
-    setImmersive(active: boolean, channelName: string | undefined, live: FriendView["live"]) {
-      if (active !== immersive) {
-        immersive = active;
-        stage.classList.toggle("watch-immersive-stage", active);
-        for (const node of [controls, leave, who, spectators]) node.classList.toggle("glass", active);
-        if (active) {
-          const duration = getComputedStyle(stage).getPropertyValue("--controls-idle").trim();
-          idleDelay = parseFloat(duration) * (duration.endsWith("ms") ? 1 : 1000);
-          document.addEventListener("pointermove", onWatchPointer);
-          document.addEventListener("pointerdown", onWatchPointer);
-          document.addEventListener("focusin", revealTitlebarFocus);
-          document.addEventListener("focusout", revealTitlebarFocus);
-          revealControls();
-        } else {
-          clearTimeout(idleTimer);
-          closePicker(false);
-          stage.classList.remove("watch-idle");
-          document.removeEventListener("pointermove", onWatchPointer);
-          document.removeEventListener("pointerdown", onWatchPointer);
-          document.removeEventListener("focusin", revealTitlebarFocus);
-          document.removeEventListener("focusout", revealTitlebarFocus);
-        }
-      }
-      if (!active) {
-        leave.textContent = "Sair";
-        leave.ariaLabel = `Sair da transmissão: ${displayName}`;
-        return;
-      }
-      const back = channelName ? `# ${channelName}` : "Voltar";
-      if (leave.textContent !== back) leave.replaceChildren(svg(icon("arrowLeft", "sm")), back);
-      leave.ariaLabel = channelName ? `Voltar ao canal ${channelName}` : "Voltar aos canais";
+    setImmersive(active: boolean, name: string | undefined, live: FriendView["live"]) {
+      immersive = active;
+      channelName = name;
+      syncImmersive();
+      syncLeave();
+      if (!active) return;
       const details = live ? [live.title, ago(live.since)].filter(Boolean).join(" · ") : "";
       if (metadata.textContent !== details) metadata.textContent = details;
       const viewers = live ? `${live.viewers} ${live.viewers === 1 ? "espectador" : "espectadores"}` : "";
@@ -1037,7 +1050,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
         onStats: (stats) => {
           hud.textContent = formatStats(stats);
           playerStats.textContent = hud.textContent;
-          if (immersive) refreshResolution();
+          if (applied) refreshResolution();
           if (diagnostics.open) qualityLine.textContent = formatVideoQuality(session?.getQuality());
           hud.title = `Último intervalo: perda ${stats.lossPct?.toFixed(2) ?? "—"}% · buffer de vídeo ${stats.jitterBufferMs?.toFixed(1) ?? "—"} ms`;
         },
@@ -1071,11 +1084,15 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
     },
     dispose() {
       panel.stop();
+      placement?.disconnect();
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("pointerdown", onInteract, true);
       document.removeEventListener("keydown", onInteract, true);
     },
   };
+  // O mini-player troca o palco por um aviso dentro do painel e o devolve ao fechar.
+  const placement = options.immersive ? new MutationObserver(syncImmersive) : null;
+  placement?.observe(panel.root, { childList: true });
   show("stopped");
   applyAudio();
   return panel;

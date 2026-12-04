@@ -234,7 +234,7 @@
 .watch-layout.watch-immersive .watch-grid, .watch-immersive .watch-slot,
 .watch-immersive .watch-panel { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; min-height: 0; gap: 0; }
 .watch-immersive .watch-slot { padding: 0; border: 0; }
-.watch-immersive .watch-panel > .stage, .watch-immersive .watch-panel > .popout-placeholder {
+.watch-immersive .watch-panel > .stage, .watch-layout.watch-immersive .watch-panel > .popout-placeholder {
   grid-area: 1 / 1; height: 100%; aspect-ratio: auto; border: 0; border-radius: 0; outline: none;
 }
 .watch-immersive .watch-panel > .banner:not([hidden]) {
