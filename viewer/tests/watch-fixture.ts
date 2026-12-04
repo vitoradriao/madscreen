@@ -8,11 +8,12 @@ import { mountDirectoryShell } from "./sidebar-fixture";
 
 export interface WatchMedia {
   client: MadClient;
-  sendTracks(owner: string): unknown;
+  sendTracks(owner: string, audio?: boolean): unknown;
   room(owner: string): { emit(event: string): void };
   paint(): void;
   message(owner: string, data: object): void;
   starts(owner: string): number;
+  connected(): string[];
 }
 
 const since = Math.floor(Date.now() / 1000) - 5048;
@@ -97,7 +98,9 @@ export function mountWatch(app: boolean, media: WatchMedia) {
   return {
     update,
     page: () => active,
-    tracks: (owner: string) => media.sendTracks(owner),
+    tracks: (owner: string, audio = true) => media.sendTracks(owner, audio),
+    /** Conexões LiveKit ainda abertas por transmissão (a terceira live não pode somar uma). */
+    connected: () => media.connected(),
     room: media.room,
     paint: media.paint,
     message: media.message,
