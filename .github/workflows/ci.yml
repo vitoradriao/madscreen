@@ -1,13 +1,12 @@
 name: CI
 
+# Só manual: o GitHub Actions tem limite de gastos. A verificação de cada PR é local (AGENTS.md).
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 jobs:
   # Política de dependências (deny.toml). Alertas do RustSec aparecem sem mudança no código,
-  # por isso só avisam; licenças, bans e origens reprovam o PR.
+  # por isso só avisam; licenças, bans e origens falham a execução.
   deny:
     runs-on: ubuntu-latest
     strategy:

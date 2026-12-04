@@ -11,7 +11,9 @@ o instalador, as assinaturas e as fontes. O canal antigo atende instalações at
 
 ## Verificação
 
-Rode o que cobre a área alterada antes de abrir o PR:
+Rode localmente o que cobre a área alterada antes de abrir o PR e cole os comandos e o
+resultado na descrição. Os workflows do GitHub Actions são só manuais (limite de gastos):
+não dependa deles nem os dispare.
 
 | Área | Comandos |
 |---|---|
@@ -23,8 +25,9 @@ Rode o que cobre a área alterada antes de abrir o PR:
 | Worker (`tools/cloudflare/worker`) | `npm ci`; `npm run typecheck`; `npm test` |
 | Só documentação | nenhum |
 
-Só o CI no Windows verifica captura (WGC, Desktop Duplication), encoders de GPU e o
-instalador. Fora do Windows, diga isso em "O que NÃO foi coberto" no PR.
+Captura (WGC, Desktop Duplication), encoders de GPU e o instalador só são verificados no
+Windows (máquina Windows ou execução manual dos workflows `CI` e `App`). Fora do Windows,
+diga isso em "O que NÃO foi coberto" no PR.
 
 ## Limites
 

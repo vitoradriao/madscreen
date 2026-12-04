@@ -1,31 +1,7 @@
 name: App (instalador Windows)
 
+# Só manual: o GitHub Actions tem limite de gastos. A verificação de cada PR é local (AGENTS.md).
 on:
-  push:
-    branches: [main]
-    paths:
-      - "apps/madscreen-app/**"
-      - "viewer/**"
-      - "apps/madscreen-encode-test/**"
-      - "crates/**"
-      - "third_party/livekit/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/app.yml"
-      - "tools/encode/**"
-      - "tools/release/**"
-  pull_request:
-    paths:
-      - "apps/madscreen-app/**"
-      - "viewer/**"
-      - "apps/madscreen-encode-test/**"
-      - "crates/**"
-      - "third_party/livekit/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/app.yml"
-      - "tools/encode/**"
-      - "tools/release/**"
   workflow_dispatch:
     inputs:
       publish_release:
