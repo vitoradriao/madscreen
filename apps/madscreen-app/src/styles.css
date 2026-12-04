@@ -5,18 +5,27 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 
 /* ---- barra de título própria (janela sem moldura nativa) ---- */
 #titlebar { display: none; }
-:root[data-titlebar="custom"] #titlebar { display: flex; align-items: stretch; flex: none; height: 32px; background: var(--bg); color: var(--text-2); user-select: none; -webkit-user-select: none; }
-.titlebar-brand { display: flex; align-items: center; gap: var(--sp-2); padding-left: var(--sp-3); font-size: var(--fs-xs); font-weight: var(--fw-medium); letter-spacing: .02em; }
-.titlebar-logo { width: var(--icon); height: var(--sp-2h); color: var(--text); }
+:root[data-titlebar="custom"] #titlebar { position: fixed; inset: 0 0 auto; display: flex; height: var(--titlebar-h); z-index: var(--z-popover); user-select: none; -webkit-user-select: none; }
+:root[data-titlebar="custom"]:has(#app > .unified-shell) #titlebar { left: calc(var(--rail-w) + var(--side-w)); }
+:root[data-titlebar="custom"] #app:not(:has(> .unified-shell)) { padding-top: var(--titlebar-h); }
+:root[data-titlebar="custom"] .server-workspace { grid-template-rows: calc(var(--titlebar-h) + var(--topbar-h)) minmax(0, 1fr); }
+:root[data-titlebar="custom"] .server-workspace > .channel-topbar { padding-top: var(--titlebar-h); }
+:root[data-titlebar="custom"] .server-workspace:has(> .channel-topbar[hidden]) > .server-content { padding-top: var(--titlebar-h); }
+@media (min-width: 961px) {
+  :root[data-titlebar="custom"] .server-workspace > .server-members { padding-top: calc(var(--titlebar-h) + var(--sp-5)); }
+}
+@media (max-width: 960px) {
+  :root[data-titlebar="custom"] .server-workspace > .server-members { top: calc(var(--titlebar-h) + var(--topbar-h)); }
+}
 .titlebar-drag { flex: 1; }
 .titlebar-controls { display: flex; }
-.titlebar-btn { all: unset; box-sizing: border-box; display: grid; place-items: center; width: 46px; height: 100%; color: var(--text-2); cursor: default; transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.titlebar-btn { all: unset; box-sizing: border-box; display: grid; place-items: center; width: var(--titlebar-h); height: 100%; color: var(--text-2); cursor: default; transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
 .titlebar-btn svg { width: var(--sp-2h); height: var(--sp-2h); pointer-events: none; }
 .titlebar-btn:hover { background: var(--surface-3); color: var(--text); }
 .titlebar-btn.close:hover { background: var(--accent); color: var(--accent-fg); }
 /* O anel externo seria cortado na borda da janela. */
-:root .titlebar-btn:focus-visible { outline-offset: -2px; }
-:root[data-theme="contrast"] .titlebar-btn:focus-visible { outline-offset: -3px; }
+:root .titlebar-btn:focus-visible { outline-offset: calc(-1 * var(--sp-0)); }
+:root[data-theme="contrast"] .titlebar-btn:focus-visible { outline-offset: calc(-1 * var(--sp-1h) / 2); }
 
 /* ---- estrutura ---- */
 .shell { display: grid; grid-template-columns: 76px minmax(0, 1fr); height: 100%; }
