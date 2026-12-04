@@ -164,7 +164,8 @@ body { overflow: hidden; display: flex; flex-direction: column; }
 @media (max-width: 760px) { .server-page { grid-column: 2; padding: var(--sp-4); } }
 
 /* ---- aviso de atualização (canto inferior direito, qualquer aba) ---- */
-.update-notice { position: fixed; right: var(--sp-5); bottom: var(--sp-5); z-index: 40; width: min(360px, calc(100vw - var(--sp-8))); display: grid; gap: var(--sp-3); padding: var(--sp-4); background: var(--surface-1); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-floating); animation: rise var(--t-base) var(--ease); }
+.update-notice, .fullscreen-recovery { position: fixed; right: var(--sp-5); bottom: var(--sp-5); z-index: 40; width: min(360px, calc(100vw - var(--sp-8))); display: grid; gap: var(--sp-3); padding: var(--sp-4); background: var(--surface-1); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-floating); animation: rise var(--t-base) var(--ease); }
+.fullscreen-recovery { z-index: 41; }
 .update-notice.error { border: 2px solid var(--text); padding: calc(var(--sp-4) - 1px); }
 .update-head { display: flex; align-items: flex-start; gap: var(--sp-3); }
 .update-head > span:first-child { margin-top: 1px; }

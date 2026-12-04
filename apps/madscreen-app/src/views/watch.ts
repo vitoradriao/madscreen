@@ -3,7 +3,7 @@ import { icon } from "@shared/icons";
 import { createWatchLayout, type WatchLayout } from "@shared/ui";
 import { el, svg, type View } from "../dom";
 import { client } from "../session";
-import { toggleFullscreen } from "./fullscreen";
+import { exitNativeFullscreen, toggleFullscreen } from "./fullscreen";
 import { openMiniPlayer } from "../mini-player";
 
 export interface WatchView extends View {
@@ -32,6 +32,7 @@ export function createWatchView(onExpand: () => void, onAdd: () => void, onBack:
   const panel = createWatchLayout(client, {
     onAdd,
     toggleFullscreen,
+    exitNativeFullscreen,
     popout: openMiniPlayer,
     onLeave: clear,
     onBack: (destination, friendId) => { clear(); onBack(destination, friendId); },

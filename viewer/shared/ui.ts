@@ -537,6 +537,7 @@ export interface WatchOptions {
   onHelpShown?(): void;
   /** O app Tauri leva a janela inteira para tela cheia; no navegador usa a Fullscreen API. */
   toggleFullscreen?(stage: HTMLElement): Promise<void>;
+  exitNativeFullscreen?(stage: HTMLElement): Promise<void>;
   onLeave?(): void;
   /** Prévia local: nunca assina áudio nem permite liberar o som. */
   preview?: boolean;
@@ -694,8 +695,9 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
     resolution.textContent = video.srcObject && video.videoHeight > 0 ? `Auto · ${video.videoHeight}p` : "Auto";
   };
   video.addEventListener("resize", refreshResolution);
+  const stageFullscreen = (): boolean => stage.ownerDocument.fullscreenElement === stage || stage.hasAttribute("data-window-fs");
   const syncFullscreen = (): void => {
-    const active = stage.ownerDocument.fullscreenElement === stage;
+    const active = stageFullscreen();
     const label = active ? "Sair da tela cheia" : "Tela cheia";
     fullscreen.title = `${label} (F)`;
     fullscreen.ariaLabel = `${label}: ${displayName}`;
@@ -723,6 +725,8 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
     popout.disabled = true;
     actionError.hidden = true;
     try {
+      if (stage.hasAttribute("data-window-fs")) await options.exitNativeFullscreen?.(stage);
+      if (generation !== detachGeneration || !session) return;
       const handle = await options.popout(stage, displayName);
       if (generation !== detachGeneration || !session) handle.close();
       else detached = handle;
@@ -871,7 +875,11 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   alongside.addEventListener("click", togglePicker);
   const onWatchPointer = (event: PointerEvent): void => {
     if (!applied) return;
-    if (stage.contains(event.target as Node) || (event.target instanceof Element && event.target.closest("#titlebar"))) revealControls();
+    const target = event.target;
+    // No fullscreen do elemento o alvo pode cair fora do palco; qualquer movimento na janela revela.
+    if ((target instanceof Node && stage.contains(target))
+      || (target instanceof Element && target.closest("#titlebar"))
+      || stage.ownerDocument.fullscreenElement === stage) revealControls();
     if (event.type === "pointerdown" && !picker.contains(event.target as Node) && !alongside.contains(event.target as Node)) closePicker(false);
   };
   if (options.immersive) {
@@ -912,6 +920,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
         if (!picker.hidden) closePicker(true);
         else if (diagnostics.open) dismissHelp();
         else if (document.fullscreenElement === stage) void document.exitFullscreen().catch(() => undefined);
+        else if (stage.hasAttribute("data-window-fs")) void options.exitNativeFullscreen?.(stage).catch(() => undefined);
         else leave.click();
         return;
       }
@@ -928,7 +937,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
     } else if (key === "l") {
       if (diagnostics.open) dismissHelp();
       togglePicker();
-    } else if (video.videoWidth > 0 || document.fullscreenElement === stage) fullscreen.click();
+    } else if (video.videoWidth > 0 || stageFullscreen()) fullscreen.click();
   };
   document.addEventListener("keydown", onKey);
   leave.addEventListener("click", () => {
@@ -1012,6 +1021,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
       document.addEventListener("focusout", revealTitlebarFocus);
       revealControls();
     } else {
+      if (stage.hasAttribute("data-window-fs")) void options.exitNativeFullscreen?.(stage).catch(() => undefined);
       clearTimeout(idleTimer);
       closePicker(false);
       stage.classList.remove("watch-idle");
@@ -1350,6 +1360,7 @@ export function createWatchLayout(client: MadClient, options: WatchOptions & {
       onMixChip: silent => silent ? setMix(index === 0 ? 100 : 0) : mixPopover.hidden ? openMix() : closeMix(true),
       ...(options.popout ? { popout: options.popout } : {}),
       ...(options.toggleFullscreen ? { toggleFullscreen: options.toggleFullscreen } : {}),
+      ...(options.exitNativeFullscreen ? { exitNativeFullscreen: options.exitNativeFullscreen } : {}),
       ...(options.preview !== undefined ? { preview: options.preview } : {}),
       ...(options.endedLeaveMs !== undefined ? { endedLeaveMs: options.endedLeaveMs } : {}),
       keyboardActive: () => (document.fullscreenElement ? slots[index]!.contains(document.fullscreenElement) : selected === index) && (options.keyboardActive?.() ?? true),

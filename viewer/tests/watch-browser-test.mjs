@@ -159,10 +159,84 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   assert.ok(stream);
   await press("f", 70);
   await until(`document.fullscreenElement === ${q(".watch-immersive-stage")}`, "tela cheia");
+  await evaluate("document.activeElement.blur(); true");
+  await wait(2700);
+  assert.equal(await idle(), true, "Na tela cheia os controles somem sem mouse");
+  await evaluate(`document.documentElement.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }))`);
+  assert.equal(await idle(), false, "Na tela cheia o mouse em qualquer ponto da janela traz os controles");
+  await wait(2700);
+  assert.equal(await idle(), true, "Na tela cheia os controles somem de novo quando o mouse para");
   await press("Escape", 27);
   await until("!document.fullscreenElement", "sair da tela cheia");
+  assert.deepEqual(await evaluate(`(() => {
+    const stage = ${q(".watch-immersive-stage")};
+    const button = stage.querySelector(".player-fullscreen");
+    stage.setAttribute("data-window-fs", "");
+    stage.dispatchEvent(new Event("fullscreenchange"));
+    const entered = button.getAttribute("aria-label");
+    stage.removeAttribute("data-window-fs");
+    stage.dispatchEvent(new Event("fullscreenchange"));
+    return [entered, button.getAttribute("aria-label")];
+  })()`), ["Sair da tela cheia: Bruno", "Tela cheia: Bruno"], "Janela cheia sem o elemento também troca o botão");
   assert.deepEqual(await evaluate(`({ same: ${q(".watch-immersive-stage video")}.srcObject === window.qaStream, starts: window.watch.starts("bruno"), page: window.watch.page() })`),
     { same: true, starts: 1, page: "watch" }, "Tela cheia não refaz a conexão nem sai da live");
+
+  // Segura as respostas da janela para testar comandos durante entrada e saída.
+  const mockWindow = () => evaluate(`(() => {
+    const saved = window.__TAURI_INTERNALS__;
+    window.qaFullscreen = { calls: [], commands: [], pending: [], restore() { window.__TAURI_INTERNALS__ = saved; } };
+    window.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: "main" } },
+      invoke(command, args) {
+        const name = command.split("|")[1];
+        window.qaFullscreen.commands.push(name === "set_fullscreen" ? name + ":" + args.value : name);
+        if (name === "set_fullscreen") {
+          window.qaFullscreen.calls.push(args.value);
+          return new Promise((resolve, reject) => window.qaFullscreen.pending.push(ok => {
+            if (ok) resolve();
+            else reject(new Error("Falha simulada do comando de janela"));
+          }));
+        }
+        return Promise.resolve(name === "is_maximized");
+      }
+    };
+  })()`);
+  await mockWindow();
+  const calls = () => evaluate("window.qaFullscreen.calls");
+  const reply = (ok = true) => evaluate(`window.qaFullscreen.pending.shift()(${ok}); true`);
+  const pending = message => until("window.qaFullscreen.pending.length === 1", message);
+  await press("f", 70);
+  await pending("entrada nativa pendente");
+  await press("f", 70);
+  await evaluate("window.watch.showDirectory(); true");
+  assert.deepEqual(await calls(), [true], "F não sobrepõe a entrada e recolher aguarda sua conclusão");
+  await reply();
+  await until("window.qaFullscreen.calls.length === 2", "recolher agenda a saída");
+  assert.equal(await evaluate(`!!${q("[data-window-fs]")}`), true, "Marca fica enquanto a saída está pendente");
+  await reply();
+  await until(`!${q("[data-window-fs]")}`, "recolher limpa tela cheia");
+
+  await evaluate(`${q('[data-focuskey="watch-bruno"]')}.click(); true`);
+  await until(`!!${q(".watch-immersive-stage")}`, "volta à live recolhida");
+  await press("f", 70);
+  await pending("nova entrada pendente");
+  await press("Escape", 27);
+  await reply();
+  await until("window.qaFullscreen.calls.length === 4", "Esc agenda a saída");
+  await press("Escape", 27);
+  await press("f", 70);
+  assert.deepEqual(await calls(), [true, false, true, false], "Esc e F repetidos não sobrepõem a saída");
+  await reply(false);
+  assert.equal(await evaluate(`${q(".player-fullscreen")}.getAttribute("aria-label")`), "Sair da tela cheia: Bruno",
+    "Falha na saída mantém a marca e o botão de sair da tela cheia");
+  await press("Escape", 27);
+  await until("window.qaFullscreen.calls.length === 5", "Esc permite tentar sair após uma falha");
+  assert.deepEqual(await calls(), [true, false, true, false, false]);
+  await reply();
+  await until(`!${q("[data-window-fs]")}`, "Esc limpa tela cheia");
+  assert.deepEqual(await evaluate(`({ same: ${q(".watch-immersive-stage video")}.srcObject === window.qaStream, starts: window.watch.starts("bruno"), page: window.watch.page() })`),
+    { same: true, starts: 1, page: "watch" }, "Recolher e Esc mantêm a mesma live");
+  await evaluate("window.qaFullscreen.restore(); true");
 
   // Reconexão mantém a última imagem apagada e os controles visíveis; retoma em seguida.
   await evaluate(`window.qaRoom = window.watch.room("bruno"); window.qaRoom.emit("Reconnecting"); true`);
@@ -246,6 +320,44 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   await press("Escape", 27);
   assert.equal(await evaluate("window.watch.page()"), "servers");
 
+  // Fecha o fullscreen do player compacto e pede o imersivo antes da maximização voltar.
+  await open();
+  await mockWindow();
+  await evaluate(`(() => {
+    window.watch.showDirectory();
+    const stage = ${q(".watch-compact .stage")};
+    let fullscreen = null;
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fullscreen });
+    stage.requestFullscreen = async () => { fullscreen = stage; document.dispatchEvent(new Event("fullscreenchange")); };
+    window.qaFullscreen.closeElement = () => { fullscreen = null; document.dispatchEvent(new Event("fullscreenchange")); };
+    stage.querySelector(".player-fullscreen").click();
+  })()`);
+  await pending("entrada do player compacto");
+  await reply();
+  await until("!!document.fullscreenElement", "fullscreen do elemento");
+  await evaluate("window.qaFullscreen.closeElement(); true");
+  await pending("saída do player compacto");
+  await evaluate(`${q('[data-focuskey="watch-bruno"]')}.click(); true`);
+  await press("f", 70);
+  assert.deepEqual(await evaluate("window.qaFullscreen.commands"), ["is_maximized", "unmaximize", "set_fullscreen:true", "set_fullscreen:false"],
+    "Entrada imersiva aguarda a saída do player compacto");
+  await reply();
+  await until("window.qaFullscreen.calls.length === 3", "entrada imersiva depois da maximização");
+  assert.deepEqual(await evaluate("window.qaFullscreen.commands.slice(-4)"), ["maximize", "is_maximized", "unmaximize", "set_fullscreen:true"]);
+  await reply();
+  await evaluate(`delete document.fullscreenElement; window.qaStage = ${q(".watch-immersive-stage")}; window.watch.dispose(); ${q(".watch-view")}.remove(); true`);
+  await until("window.qaFullscreen.calls.length === 4 && !window.qaStage.isConnected", "desmontagem pede saída nativa");
+  await reply(false);
+  await until(`!!${q(".fullscreen-recovery button")}`, "recuperação permanece na janela principal");
+  assert.equal(await evaluate(`window.qaStage.hasAttribute("data-window-fs") && ${q(".fullscreen-recovery [role=status]")}.textContent`),
+    "Não foi possível sair da tela cheia.");
+  await evaluate(`${q(".fullscreen-recovery button")}.focus(); true`);
+  await press("Enter", 13);
+  await until("window.qaFullscreen.calls.length === 5", "botão acessível tenta sair novamente");
+  await reply();
+  await until(`!${q(".fullscreen-recovery")} && !window.qaStage.hasAttribute("data-window-fs")`, "saída confirmada remove aviso e marca");
+  await evaluate("window.qaFullscreen.restore(); true");
+
   // Viewer web: mesma live na janela, Esc volta ao diretório.
   await evaluate("document.getElementById('app-browser-qa').disabled = true; document.getElementById('web-browser-qa').disabled = false");
   await mount(false);
@@ -265,7 +377,9 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
     "Assistir: M, I, L e Esc em camadas (seletor, ajuda, tela cheia, canal)",
     "Assistir: Abrir ao lado exclui a atual, recusa live encerrada antes do clique e abre a segunda sem refazer a primeira",
     "Assistir: canal sem outra live, reconexão com última imagem a 40 %, fim da live e som bloqueado",
-    "Assistir: F/Esc entram e saem da tela cheia sem refazer a conexão",
+    "Assistir: F/Esc entram e saem da tela cheia sem refazer a conexão; os controles somem parado e voltam com o mouse",
+    "Assistir: recolher e Esc aguardam o fullscreen nativo; se sair falhar, Esc permite tentar de novo preservando a live",
+    "Assistir: fullscreen do elemento restaura a janela antes da entrada imersiva; erro ao desmontar deixa um botão de recuperação",
     "Assistir: Esc volta ao canal com foco na live de origem, no app e no viewer web",
     "Assistir: três temas em 1440 × 900 e 860 × 560 sem cortes ou sobreposição",
     "Assistir: mini-player fica sem vidro, sem Abrir ao lado e sem ocultar controles; Esc na principal não encerra; volta ao imersivo ao retornar",
