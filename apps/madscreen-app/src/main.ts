@@ -65,7 +65,11 @@ async function showShell(): Promise<void> {
   if (!client.session?.user) return showLogin();
 
   const share = createShareView();
-  const watch = createWatchView(() => select("watch"), () => select("servers"));
+  const watch = createWatchView(() => select("watch"), () => select("servers"), (destination, friendId) => {
+    select("servers");
+    if (destination) servers.select(destination);
+    servers.focusWatchReturn(friendId);
+  });
   const servers = createServers(client, {
     onSettings: () => select("settings"),
     onOpenDirectory: () => select("servers"),
@@ -139,6 +143,7 @@ async function showShell(): Promise<void> {
   const updateDirectory = (next: Snapshot): void => {
     if (disposed) return;
     servers.update(next);
+    watch.panel.updateDirectory(next);
     share.updateDirectory(next);
 
   };

@@ -61,19 +61,31 @@ async function showWorkspace(): Promise<void> {
   // A live pedida sobrevive ao login pelo Discord, que sai e volta para a página.
   let wanted = params.get("u") ?? storedWatch();
   if (wanted) rememberWatch(wanted);
-  const watchPanel = createWatchLayout(client, { onLeave: () => showDirectory(), onAdd: () => chooseAnother() });
+  const watchPanel = createWatchLayout(client, {
+    onAdd: () => chooseAnother(),
+    onBack: (destination, friendId) => {
+      showDirectory();
+      if (destination) servers.select(destination);
+      servers.focusWatchReturn(friendId);
+    },
+  });
   const resume = el("button", { class: "btn sm", type: "button", textContent: "Voltar às transmissões" });
-  resume.addEventListener("click", () => main.replaceChildren(watching));
+  resume.addEventListener("click", showWatching);
   const back = el("button", { class: "btn sm", type: "button", textContent: "Parar de assistir e voltar aos servidores" });
-  const watching = el("div", { class: "stack" }, back, watchPanel.root);
+  const watching = el("div", { class: "stack web-watching" }, back, watchPanel.root);
   const servers = createServers(client, {
     watchLabel: username => watchPanel.actionLabel(username),
     watchCount: () => watchPanel.count,
     onWatch: open,
     onSnapshot: next => { receivedSnapshot = true; update(next); },
   });
-  function showDirectory(): void { watchPanel.stop(); servers.show(); opened = false; wanted = null; rememberWatch(null); history.replaceState(null, "", "/watch"); main.replaceChildren(alerts, servers.root); }
-  function chooseAnother(): void { wanted = null; servers.show(); main.replaceChildren(alerts, resume, servers.root); }
+  function showDirectory(): void { watchPanel.setExpanded(false); watchPanel.stop(); servers.show(); opened = false; wanted = null; rememberWatch(null); history.replaceState(null, "", "/watch"); main.replaceChildren(alerts, servers.root); }
+  function showWatching(): void {
+    main.replaceChildren(watching);
+    watchPanel.setExpanded(true);
+    watchPanel.root.focus({ preventScroll: true });
+  }
+  function chooseAnother(): void { watchPanel.setExpanded(false); wanted = null; servers.show(); main.replaceChildren(alerts, resume, servers.root); }
   function open(stream: Pick<FriendView, "username" | "displayName">, alongside = false): void {
     opened = true; wanted = null; rememberWatch(null);
     watchPanel.watch(stream);
@@ -85,7 +97,7 @@ async function showWorkspace(): Promise<void> {
         servers.show();
       }
     } else {
-      main.replaceChildren(watching);
+      showWatching();
     }
     history.replaceState(null, "", `/watch?u=${encodeURIComponent(stream.username)}`);
   }
@@ -99,6 +111,7 @@ async function showWorkspace(): Promise<void> {
   const update = (next: Snapshot): void => {
     if (disposed) return;
     servers.update(next);
+    watchPanel.updateDirectory(next);
     if (wanted && !opened) {
       const username = wanted.toLowerCase();
       const stream = (next.servers ?? []).flatMap(server => server.channels.flatMap(channel => channel.live)).find(item => item.username === username);

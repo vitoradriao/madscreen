@@ -221,3 +221,10 @@ body { overflow: hidden; display: flex; flex-direction: column; }
   .share-view .view-head > .grow { min-width: 0; }
   .share-view .share-actions > p { min-width: 0; flex-basis: 100%; }
 }
+
+/* Live na janela: os controles reais da janela ficam sobre o vídeo, sem a área de arrastar cobrir o Voltar. */
+:root:has(.watch-immersive) .server-workspace > :is(.directory-rail, .server-navigation, .channel-topbar, .server-members) { visibility: hidden; }
+:root[data-titlebar="custom"]:has(#app .watch-immersive) #titlebar { left: 50%; color: var(--on-video); transition: opacity var(--dur-slow) var(--ease); }
+:root[data-titlebar="custom"]:has(.watch-immersive) .titlebar-btn { color: inherit; }
+:root[data-titlebar="custom"]:has(.watch-immersive) .watch-immersive-stage:not(:fullscreen) > .player-top { padding-right: calc(3 * var(--titlebar-h) + var(--sp-4)); }
+:root[data-titlebar="custom"]:has(.watch-immersive .watch-idle) #titlebar { opacity: 0; }

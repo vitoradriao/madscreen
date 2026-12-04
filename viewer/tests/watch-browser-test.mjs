@@ -1,0 +1,248 @@
+import { strict as assert } from "node:assert";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+
+export async function checkWatch({ evaluate, send, viewport, output }) {
+  const mount = (app = true) => evaluate(`window.watch?.dispose(); window.watch = window.mountWatch(${app}); true`);
+  const q = selector => `document.querySelector(${JSON.stringify(selector)})`;
+  const press = async (key, keyCode, code = key.length === 1 ? "Key" + key.toUpperCase() : key) => {
+    const event = { key, code, windowsVirtualKeyCode: keyCode };
+    await send("Input.dispatchKeyEvent", { ...event, type: "keyDown", text: key === "Enter" ? "\r" : key.length === 1 ? key : "" });
+    await send("Input.dispatchKeyEvent", { ...event, type: "keyUp" });
+  };
+  const move = (x, y) => send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  const wait = ms => evaluate(`new Promise(resolve => setTimeout(resolve, ${ms}))`);
+  const until = async (expression, label) => {
+    const ok = await evaluate(`new Promise(resolve => { const end = performance.now() + 3000;
+      const tick = () => (${expression}) ? resolve(true) : performance.now() > end ? resolve(false) : setTimeout(tick, 20); tick(); })`);
+    assert.ok(ok, "Tempo esgotado: " + label);
+  };
+  const focused = () => evaluate("document.activeElement.dataset.focuskey ?? document.activeElement.getAttribute('aria-label') ?? document.activeElement.className");
+  const idle = () => evaluate(`${q(".watch-immersive-stage")}.classList.contains("watch-idle")`);
+  const shot = async name => {
+    const image = await send("Page.captureScreenshot", { format: "png" });
+    await writeFile(path.join(output, `watch-${name}.png`), Buffer.from(image.data, "base64"));
+  };
+  const open = async (name = "bruno") => {
+    await evaluate(`${q(`[data-focuskey="watch-${name}"]`)}.focus()`);
+    await press("Enter", 13);
+    await evaluate(`window.watch.tracks(${JSON.stringify(name)}); true`);
+    await until(`${q(".watch-panel")}?.dataset.state === "playing" && ${q(".watch-immersive-stage video")}?.videoHeight > 0`, "live tocando");
+  };
+  /** Elementos visíveis da live: dentro da janela e sem sobreposição entre topo, pílula, dicas e seletor. */
+  const layout = () => evaluate(`(() => {
+    const box = node => { const r = node.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round); };
+    const stage = document.querySelector(".watch-immersive-stage");
+    const parts = [".player-top", ".controls", ".watch-shortcuts", ".watch-alongside-picker", "#titlebar"]
+      .map(selector => [selector, document.querySelector(selector)])
+      .filter(([, node]) => node && !node.hidden && getComputedStyle(node).display !== "none")
+      .map(([selector, node]) => [selector, box(node)]);
+    const inside = parts.every(([, [l, t, r, b]]) => l >= 0 && t >= 0 && r <= innerWidth && b <= innerHeight);
+    const hit = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    // A barra de título fica de propósito sobre a folga direita do topo.
+    const overlaps = parts.flatMap(([a, ra], i) => parts.slice(i + 1).filter(([, rb]) => hit(ra, rb)).map(([b]) => a + "×" + b))
+      .filter(pair => pair !== ".player-top×#titlebar");
+    const clipped = [...stage.querySelectorAll(".player-top *, .controls *, .watch-alongside-picker *")].filter(node => {
+      if (node.closest("[hidden]") || getComputedStyle(node).display === "none" || node.matches("svg *")) return false;
+      const own = node.getBoundingClientRect(), host = node.closest(".player-top, .controls, .watch-alongside-picker").getBoundingClientRect();
+      return own.width > 0 && (own.left < host.left - 1 || own.right > host.right + 1 || own.top < host.top - 1 || own.bottom > host.bottom + 1);
+    }).map(node => node.className || node.tagName);
+    return { stage: box(stage), parts: Object.fromEntries(parts), inside, overlaps, clipped };
+  })()`);
+
+  await viewport(1440, 900);
+  await evaluate("document.documentElement.dataset.theme = 'dark'; document.getElementById('app-browser-qa').disabled = false; document.getElementById('web-browser-qa').disabled = true");
+  await mount();
+  await open();
+  const opened = await evaluate(`(() => ({
+    immersive: !!${q(".watch-layout.watch-immersive")},
+    page: window.watch.page(),
+    back: ${q(".watch-immersive-stage .player-top > .btn")}.textContent,
+    name: ${q(".watch-immersive-stage .who h2")}.textContent,
+    meta: ${q(".watch-metadata")}.textContent,
+    viewers: ${q(".watch-spectators")}.textContent,
+    resolution: ${q(".watch-resolution")}.textContent,
+    rail: getComputedStyle(${q(".directory-rail")}).visibility,
+    glass: [...document.querySelectorAll(".watch-immersive-stage .glass")].map(node => node.classList[0]),
+    titlebarLeft: ${q("#titlebar")}.getBoundingClientRect().left,
+    starts: window.watch.starts("bruno"),
+  }))()`);
+  assert.deepEqual({ ...opened, meta: opened.meta.split(" · ")[0] }, {
+    immersive: true, page: "watch", back: "# geral", name: "Bruno", meta: "Neon Run — capítulo 4", viewers: "3 espectadores",
+    resolution: "Auto · 1080p", rail: "hidden", glass: ["who", "watch-spectators", "btn", "controls", "watch-alongside-picker"], titlebarLeft: 720, starts: 1,
+  });
+  const full = await layout();
+  assert.deepEqual(full.stage, [0, 0, 1440, 900], "A live ocupa a janela");
+  assert.ok(full.inside && !full.overlaps.length && !full.clipped.length, JSON.stringify(full));
+
+  // Tempo de inatividade: 2,5 s sem mouse; com movimento reduzido a transição é imediata, sem ele usa --dur-slow.
+  await evaluate("document.activeElement.blur(); true");
+  await move(700, 400);
+  await wait(2300);
+  assert.equal(await idle(), false, "Antes de 2,5 s os controles continuam");
+  await wait(400);
+  assert.equal(await idle(), true, "Depois de 2,5 s sem mouse os controles somem");
+  const hidden = await evaluate(`[".player-top", ".controls", ".watch-shortcuts", "#titlebar"].map(selector => getComputedStyle(document.querySelector(selector)).opacity)`);
+  assert.deepEqual(hidden, ["0", "0", "0", "0"]);
+  assert.equal(await evaluate(`getComputedStyle(${q(".controls")}).transitionDuration`), "0s");
+  await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
+  assert.equal(await evaluate(`getComputedStyle(${q(".controls")}).transitionDuration`), "0.24s");
+  await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  await move(720, 420);
+  assert.equal(await idle(), false, "Movimento revela os controles");
+
+  // Tab revela e o foco de teclado segura os controles.
+  await wait(2700);
+  assert.equal(await idle(), true);
+  await press("Tab", 9);
+  assert.equal(await idle(), false, "Tab revela os controles");
+  assert.equal(await focused(), "Voltar ao canal geral");
+  await wait(2700);
+  assert.equal(await idle(), false, "Com foco de teclado dentro, não somem");
+  await shot("foco-voltar-1440");
+
+  // M, I, L e Esc em ordem: Esc fecha primeiro o que estiver aberto.
+  const muteLabel = () => evaluate(`${q(".audio-ctl > .btn")}.getAttribute("aria-label")`);
+  const before = await muteLabel();
+  await press("m", 77);
+  assert.notEqual(await muteLabel(), before, "M alterna o som");
+  await press("m", 77);
+  assert.equal(await muteLabel(), before);
+  const help = () => evaluate(`(() => { const node = ${q(".watch-diagnostics[open]")}; if (!node) return null;
+    const r = node.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()`);
+  await press("i", 73);
+  assert.equal(await help(), true, "I abre a ajuda existente inteira na janela");
+  await shot("ajuda-1440");
+  await press("Escape", 27);
+  assert.equal(await help(), null, "Esc fecha a ajuda antes de sair");
+  assert.match(await focused(), /^Ajuda/);
+  await press("l", 76);
+  assert.deepEqual(await evaluate(`(() => ({
+    open: !${q(".watch-alongside-picker")}.hidden,
+    expanded: ${q(".watch-alongside")}.getAttribute("aria-expanded"),
+    title: ${q(".watch-alongside-picker strong")}.textContent,
+    choices: [...document.querySelectorAll(".watch-alongside-choice b")].map(node => node.textContent),
+    focused: document.activeElement.classList.contains("watch-alongside-choice"),
+  }))()`), { open: true, expanded: "true", title: "Abrir ao lado de Bruno", choices: ["Carol", "Davi"], focused: true });
+  await wait(2700);
+  assert.equal(await idle(), false, "Seletor aberto mantém os controles");
+  const picker = await layout();
+  assert.ok(picker.inside && !picker.overlaps.length && !picker.clipped.length, JSON.stringify(picker));
+  await move(900, 300);
+  await shot("seletor-1440");
+  await press("Escape", 27);
+  assert.equal(await evaluate(`${q(".watch-alongside-picker")}.hidden`), true, "Esc fecha o seletor antes de sair");
+  assert.equal(await focused(), "Assistir outra ao lado");
+
+  // Segunda live encerrada antes do clique não abre; a que continua abre ao lado sem refazer a primeira.
+  await press("l", 76);
+  await evaluate("window.watch.update(['bruno', 'davi'])");
+  const carolStarts = await evaluate("window.watch.starts('carol')");
+  await evaluate(`[...document.querySelectorAll(".watch-alongside-choice")].find(node => node.querySelector("b").textContent === "Carol").click()`);
+  assert.match(await evaluate(`${q(".watch-alongside-picker [role=status]")}.textContent`), /terminou/);
+  assert.equal(await evaluate("window.watch.starts('carol')"), carolStarts, "Live encerrada não abre conexão");
+  await evaluate(`[...document.querySelectorAll(".watch-alongside-choice")].find(node => node.querySelector("b").textContent === "Davi").click()`);
+  await evaluate("window.watch.tracks('davi'); true");
+  await until(`!${q(".watch-layout.watch-immersive")} && [...document.querySelectorAll(".watch-panel")].every(node => node.dataset.state === "playing")`, "duas lives");
+  assert.equal(await evaluate("window.watch.starts('bruno')"), 1, "Abrir ao lado não refaz a primeira conexão");
+  await evaluate(`[...document.querySelectorAll(".watch-panel")][1].querySelector(".player-top > .btn").click()`);
+  await until(`!!${q(".watch-layout.watch-immersive")}`, "volta a uma live na janela");
+
+  // Canal sem outra live.
+  await evaluate("window.watch.update(['bruno'])");
+  await press("l", 76);
+  assert.match(await evaluate(`${q(".watch-alongside-picker [role=status]")}.textContent`), /Nenhuma outra live/);
+  await press("Escape", 27);
+
+  // F entra e Esc sai da tela cheia sem refazer a conexão.
+  const stream = await evaluate(`(window.qaStream = ${q(".watch-immersive-stage video")}.srcObject, true)`);
+  assert.ok(stream);
+  await press("f", 70);
+  await until(`document.fullscreenElement === ${q(".watch-immersive-stage")}`, "tela cheia");
+  await press("Escape", 27);
+  await until("!document.fullscreenElement", "sair da tela cheia");
+  assert.deepEqual(await evaluate(`({ same: ${q(".watch-immersive-stage video")}.srcObject === window.qaStream, starts: window.watch.starts("bruno"), page: window.watch.page() })`),
+    { same: true, starts: 1, page: "watch" }, "Tela cheia não refaz a conexão nem sai da live");
+
+  // Reconexão mantém a última imagem apagada e os controles visíveis; retoma em seguida.
+  await evaluate(`window.qaRoom = window.watch.room("bruno"); window.qaRoom.emit("Reconnecting"); true`);
+  await until(`${q(".watch-immersive-stage")}.classList.contains("watch-reconnecting")`, "reconectando");
+  assert.equal(await evaluate(`getComputedStyle(${q(".watch-immersive-stage video")}).opacity`), "0.4");
+  assert.match(await evaluate(`${q(".watch-immersive-stage .placeholder")}.textContent`), /Reconectando/);
+  await evaluate("document.activeElement.blur(); true");
+  await wait(2700);
+  assert.equal(await idle(), false, "Fora da reprodução os controles não somem");
+  await shot("reconectando-1440");
+  await evaluate(`window.qaRoom.emit("Reconnected"); true`);
+  await until(`(window.watch.paint(), ${q(".watch-panel")}.dataset.state === "playing" && !${q(".watch-immersive-stage")}.classList.contains("watch-reconnecting"))`, "retomada");
+  assert.equal(await evaluate(`${q(".watch-immersive-stage video")}.srcObject === window.qaStream && window.watch.starts("bruno")`), 1, "Retomada mantém a mesma conexão");
+
+  // Fim: aviso e o Voltar continuam à vista.
+  await evaluate(`window.watch.message("bruno", { type: "ended", generation: 9 }); true`);
+  await until(`${q(".watch-panel")}.dataset.state === "ended"`, "encerrada");
+  assert.match(await evaluate(`${q(".watch-immersive-stage .placeholder")}.textContent`), /terminou/);
+  await wait(2700);
+  assert.equal(await idle(), false);
+  await shot("encerrada-1440");
+
+  // Esc volta ao canal com o foco na live de origem.
+  await evaluate("window.watch.update(['bruno', 'carol', 'davi']); document.activeElement.blur(); true");
+  await press("Escape", 27);
+  assert.deepEqual(await evaluate(`({ page: window.watch.page(), immersive: !!${q(".watch-immersive")}, focus: document.activeElement.dataset.focuskey,
+    rail: getComputedStyle(${q(".directory-rail")}).visibility })`), { page: "servers", immersive: false, focus: "watch-bruno", rail: "visible" });
+
+  // Som bloqueado: aviso central para liberar.
+  await evaluate("Object.keys(localStorage).filter(key => key.startsWith('ms.audio')).forEach(key => localStorage.removeItem(key)); window.watch.blockAutoplay(); true");
+  await open("carol");
+  await until(`!${q(".watch-immersive-stage .audio-unlock")}.hidden`, "aviso de som bloqueado");
+  const unlock = await evaluate(`(() => { const r = ${q(".audio-unlock")}.getBoundingClientRect(); return [Math.round(r.left + r.width / 2), r.top > innerHeight / 3 && r.bottom < innerHeight * 2 / 3 + 80]; })()`);
+  assert.ok(Math.abs(unlock[0] - 720) <= 2 && unlock[1], JSON.stringify(unlock));
+  await shot("som-bloqueado-1440");
+  await evaluate(`${q(".audio-unlock")}.click()`);
+  assert.equal(await evaluate(`${q(".audio-unlock")}.hidden`), true);
+
+  // Três temas na janela padrão e na mínima, com o seletor aberto.
+  const layouts = [];
+  for (const [width, height] of [[1440, 900], [860, 560]]) {
+    await viewport(width, height);
+    for (const [theme, label] of [["dark", "cinema"], ["light", "papel"], ["contrast", "contraste"]]) {
+      await evaluate(`document.documentElement.dataset.theme = "${theme}"; true`);
+      await move(width / 2, height / 3);
+      if (await evaluate(`${q(".watch-alongside-picker")}.hidden`)) await press("l", 76);
+      const frame = await layout();
+      assert.deepEqual(frame.stage, [0, 0, width, height]);
+      assert.ok(frame.inside && !frame.overlaps.length && !frame.clipped.length, `${label} ${width}: ${JSON.stringify(frame)}`);
+      layouts.push({ width, height, theme: label, ...frame });
+      await shot(`${label}-${width}`);
+    }
+    await press("Escape", 27);
+  }
+  await evaluate(`document.documentElement.dataset.theme = "dark"; true`);
+  await viewport(1440, 900);
+  await press("Escape", 27);
+  assert.equal(await evaluate("window.watch.page()"), "servers");
+
+  // Viewer web: mesma live na janela, Esc volta ao diretório.
+  await evaluate("document.getElementById('app-browser-qa').disabled = true; document.getElementById('web-browser-qa').disabled = false");
+  await mount(false);
+  await open();
+  const web = await layout();
+  assert.deepEqual(web.stage, [0, 0, 1440, 900]);
+  assert.equal(await evaluate(`getComputedStyle(${q(".topbar")}).display`), "none");
+  await shot("web-1440");
+  await press("Escape", 27);
+  assert.deepEqual(await evaluate(`({ directory: !!${q("main .server-view")}, focus: document.activeElement.dataset.focuskey })`), { directory: true, focus: "watch-bruno" });
+  await evaluate("window.watch.dispose(); document.getElementById('app-browser-qa').disabled = false; document.getElementById('web-browser-qa').disabled = true");
+
+  return { layouts, checks: [
+    "Assistir: uma live ocupa a janela com topo e pílula em vidro, Auto · 1080p, espectadores e # geral",
+    "Assistir: controles somem após 2,5 s sem mouse, voltam com movimento e Tab, e não somem com foco de teclado, ajuda ou seletor",
+    "Assistir: transição de 240 ms e imediata com movimento reduzido",
+    "Assistir: M, I, L e Esc em camadas (seletor, ajuda, tela cheia, canal)",
+    "Assistir: Abrir ao lado exclui a atual, recusa live encerrada antes do clique e abre a segunda sem refazer a primeira",
+    "Assistir: canal sem outra live, reconexão com última imagem a 40 %, fim da live e som bloqueado",
+    "Assistir: F/Esc entram e saem da tela cheia sem refazer a conexão",
+    "Assistir: Esc volta ao canal com foco na live de origem, no app e no viewer web",
+    "Assistir: três temas em 1440 × 900 e 860 × 560 sem cortes ou sobreposição",
+  ] };
+}

@@ -1,5 +1,6 @@
 import { checkChannel } from "./tests/channel-browser-test.mjs";
 import { checkSidebar } from "./tests/sidebar-browser-test.mjs";
+import { checkWatch } from "./tests/watch-browser-test.mjs";
 import { readCss } from '../tools/ui/read-css.mjs';
 import { build } from "esbuild";
 import { createServer } from "node:http";
@@ -409,6 +410,9 @@ try {
     const channel = await checkChannel({ evaluate, send, viewport, output });
     result.channelLayouts = channel.layouts;
     result.checks.push(...channel.checks);
+    const watch = await checkWatch({ evaluate, send, viewport, output });
+    result.watchLayouts = watch.layouts;
+    result.checks.push(...watch.checks);
     result.checks.push('Rail e lateral com 14 canais: grade, filtro, foco, atalhos e avatares', 'Contorno dos três botões de título inteiro nos três temas', 'Ctrl+K da barra de título foca o filtro visível', 'Enter mantém o servidor focado visível na barra rolada');
     result.checks.push('Menus de servidor, canal, membro e adicionar ficam inteiros, sem contorno nas ações, inclusive após redimensionar');
   }
