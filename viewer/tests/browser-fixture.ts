@@ -28,6 +28,7 @@ Object.assign(window, { mountSidebar, mountChannel, mountWatch: (app: boolean) =
   paint: () => { context.fillStyle = "#1a1a1a"; context.fillRect(0, 0, 1, 1); },
   message:(owner, data) => Socket.instances.findLast(socket => new URL(socket.url).searchParams.get("owner") === owner)!.onmessage({ data: JSON.stringify(data) }),
   starts: owner => requests.filter(item => item.path === "/api/watch/start" && item.body.owner === owner).length,
+  connected: () => Room.instances.filter((item: any) => item.state === "connected").map((item: any) => item.connection.token),
 }) });
 
 const checks: string[] = [];
@@ -66,10 +67,10 @@ class Peer {
   async getStats(){return new Map();} close(){this.connectionState="closed";}
 }
 Object.assign(window,{WebSocket:Socket,RTCPeerConnection:Peer});
-function sendTracks(owner:string): any {
+function sendTracks(owner:string,withAudio=true): any {
   const room=Room.instances.findLast((item:any)=>item.connection?.token===owner);
   if(!room)throw Error("room not connected: "+owner);
-  for(const kind of ["video","audio"]){
+  for(const kind of withAudio?["video","audio"]:["video"]){
     const remote=track(kind);remote.mediaStreamTrack=kind==="video"?source.clone():audio.clone();
     room.emit(RoomEvent.TrackSubscribed,remote,publication(kind),{identity:`p-${owner}`});
   }
@@ -447,17 +448,20 @@ try {
   check(layout.count===2,"Abrir ao lado usa a segunda tela sem desligar a primeira");
   showDirectoryLives(["bob","carol","dave"]);
   directory.show();
-  check(directoryButtons()[2]!.title==="Substituir tela selecionada: dave","Diretório avisa quando uma terceira live substituirá a selecionada");
+  check(directoryButtons()[2]!.title==="Trocar por uma das duas: dave","Diretório avisa que uma terceira live troca uma das duas");
   check(layout.count===2 && layout.root.querySelector(".watch-grid.split"),"Splitscreen abre duas sessões LiveKit");
   const slots=Array.from(layout.root.querySelectorAll<HTMLElement>(".watch-slot"));
   const volumes=slots.map(slot=>slot.querySelector<HTMLInputElement>(".volume")!);
+  const mixPresets=Array.from(layout.root.querySelectorAll<HTMLButtonElement>(".watch-mix-presets .btn"));
+  check(slots[0]!.querySelector("video")!.muted && slots[1]!.querySelector("video")!.volume===0.8,"A dupla começa com som só na live selecionada");
+  mixPresets[1]!.click();
   volumes[0]!.value="27";volumes[0]!.dispatchEvent(new Event("input"));
-  check(slots[0]!.querySelector("video")!.volume===0.27 && slots[1]!.querySelector("video")!.volume===0.8,"Volume de cada tela é independente");
+  check(slots[0]!.querySelector("video")!.volume===0.27*0.5 && slots[1]!.querySelector("video")!.volume===0.8*0.5,"Volume de cada tela é independente e a mistura o multiplica");
   check(slots[0]!.querySelector(".volume-value")!.textContent === "27%" && volumes[0]!.getAttribute("aria-valuetext") === "27%", "O volume exibido e o anunciado acompanham o ajuste");
   volumes[0]!.value="0";volumes[0]!.dispatchEvent(new Event("input"));
   check(slots[0]!.textContent?.includes('Volume zero'),"Player distingue volume zero de ausência de faixa de áudio");
   slots[0]!.querySelector<HTMLButtonElement>(".audio-ctl button")!.click();
-  check(slots[0]!.querySelector("video")!.volume===0.27&&!slots[0]!.querySelector("video")!.muted,"Botão restaura último volume audível após deslizar até zero");
+  check(slots[0]!.querySelector("video")!.volume===0.27*0.5&&!slots[0]!.querySelector("video")!.muted,"Botão restaura último volume audível após deslizar até zero");
   volumes[0]!.value="27";volumes[0]!.dispatchEvent(new Event("input"));
   const before=Room.instances.length;
   layout.watch({username:"bob",displayName:"Bob"});await flush();
@@ -539,13 +543,12 @@ try {
   }
   mute0.click();slots[1]!.querySelector<HTMLButtonElement>(".audio-ctl button")!.click();
   const savedAudio=localStorage.getItem("ms.audio.viewer.bob");
-  const audioMode=layout.root.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-  audioMode.checked=true;audioMode.dispatchEvent(new Event("change"));
-  check(videos[0]!.muted && !videos[1]!.muted && slots[0]!.textContent!.includes("Som só no destaque"),"Som só no destaque silencia a outra tela e informa o estado");
+  mixPresets[2]!.click();
+  check(videos[0]!.muted && !videos[1]!.muted && slots[0]!.textContent!.includes("Fora da mistura"),"Só a outra live silencia esta tela e informa o estado");
   swap.click();swap.click();
-  check(!videos[0]!.muted && videos[1]!.muted,"Som acompanha a troca de destaque");
-  audioMode.checked=false;audioMode.dispatchEvent(new Event("change"));
-  check(!videos[0]!.muted && !videos[1]!.muted && videos[0]!.volume===0.27 && localStorage.getItem("ms.audio.viewer.bob")===savedAudio,"Sair do som exclusivo restaura volume e mudo sem sobrescrever preferências");
+  check(videos[0]!.muted && !videos[1]!.muted,"Trocar destaque não altera a mistura");
+  mixPresets[1]!.click();
+  check(!videos[0]!.muted && !videos[1]!.muted && videos[0]!.volume===0.27*0.5 && localStorage.getItem("ms.audio.viewer.bob")===savedAudio,"Voltar a meio a meio restaura volume e mudo sem sobrescrever preferências");
   check(videos.every((video,index)=>video.srcObject===streams[index]) && requests.filter(item=>item.path==="/api/watch/start").length===starts && bob.state==="connected" && carol.state==="connected","Destaque e áudio preservam as conexões e os MediaStreams");
   const focusButton=slots[1]!.querySelector<HTMLButtonElement>(".audio-ctl button")!;
   focusButton.focus();
@@ -556,14 +559,21 @@ try {
   buttons.find(button=>button.getAttribute("aria-label")?.startsWith("Selecionar Tela 2:"))!.click();
   buttons.find(button=>button.textContent==="Adicionar transmissão")!.click();
   check(adds===1 && bob.state==="connected" && carol.state==="connected","Escolher outra transmissão preserva as duas conexões");
+  const beforeLimit=requests.filter(item=>item.path==="/api/watch/start").length;
   layout.watch({username:"legacy",displayName:"Cloudflare"});await flush();
-  check(layout.count===2 && bob.state==="connected" && carol.state==="disconnected","Terceira live substitui somente a tela selecionada");
+  let limit=document.querySelector<HTMLDialogElement>("dialog.watch-limit");
+  check(limit?.open && layout.count===2 && carol.state==="connected" && requests.filter(item=>item.path==="/api/watch/start").length===beforeLimit,"Terceira live pergunta qual trocar sem abrir conexão");
+  Array.from(limit!.querySelectorAll("button")).find(button=>button.textContent==="Cancelar")!.click();await flush();
+  check(!limit!.isConnected && bob.state==="connected" && carol.state==="connected" && requests.filter(item=>item.path==="/api/watch/start").length===beforeLimit,"Cancelar mantém as duas lives");
+  layout.watch({username:"legacy",displayName:"Cloudflare"});await flush();
+  limit=document.querySelector<HTMLDialogElement>("dialog.watch-limit");
+  limit!.querySelectorAll<HTMLButtonElement>(".watch-limit-row button")[1]!.click();await flush();
+  check(layout.count===2 && bob.state==="connected" && carol.state==="disconnected","Trocar substitui somente a live escolhida");
   check(requests.some(item=>item.path==="/api/watch/answer"),"Splitscreen misto conserva negociação Cloudflare");
-  audioMode.checked=true;audioMode.dispatchEvent(new Event("change"));
-  check(slots[1]!.querySelector("video")!.muted,"Segunda tela pode ficar sem som antes de sair do destaque");
+  check(slots[0]!.querySelector("video")!.muted && slots[0]!.querySelector(".watch-mix-chip")!.textContent==="Ouvir esta","Nova dupla começa com som só na live aberta");
   slots[0]!.querySelectorAll<HTMLButtonElement>("button").forEach(button=>{if(button.getAttribute("aria-label")?.startsWith("Sair da transmissão:"))button.click();});
   check(layout.count===1 && !layout.root.querySelector(".watch-grid.split") && slots[1]!.querySelector("video")!.srcObject,"Fechar uma tela preserva a outra");
-  check(swap.hidden && equal.hidden && !layout.root.querySelector(".featured-first, .featured-second"),"Fechar uma tela remove o destaque e oculta controles de duas telas");
+  check(swap.hidden && equal.hidden && layout.root.querySelector<HTMLElement>(".watch-mix-toggle")!.hidden && !layout.root.querySelector(".featured-first, .featured-second"),"Fechar uma tela remove o destaque e oculta controles de duas telas");
   check(!slots[1]!.querySelector("video")!.muted,"Fechar o destaque libera som da única tela restante");
   directory.show();
   check(directoryButtons()[0]!.textContent==="Assistir ao lado","Diretório volta a oferecer segunda tela após fechar uma live");

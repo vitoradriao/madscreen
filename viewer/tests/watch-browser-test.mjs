@@ -57,7 +57,7 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   const opened = await evaluate(`(() => ({
     immersive: !!${q(".watch-layout.watch-immersive")},
     page: window.watch.page(),
-    back: ${q(".watch-immersive-stage .player-top > .btn")}.textContent,
+    back: ${q(".watch-immersive-stage .player-top > .btn:last-child")}.textContent,
     name: ${q(".watch-immersive-stage .who h2")}.textContent,
     meta: ${q(".watch-metadata")}.textContent,
     viewers: ${q(".watch-spectators")}.textContent,
@@ -145,7 +145,7 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   await evaluate("window.watch.tracks('davi'); true");
   await until(`!${q(".watch-layout.watch-immersive")} && [...document.querySelectorAll(".watch-panel")].every(node => node.dataset.state === "playing")`, "duas lives");
   assert.equal(await evaluate("window.watch.starts('bruno')"), 1, "Abrir ao lado não refaz a primeira conexão");
-  await evaluate(`[...document.querySelectorAll(".watch-panel")][1].querySelector(".player-top > .btn").click()`);
+  await evaluate(`[...document.querySelectorAll(".watch-panel")][1].querySelector(".player-top > .btn:last-child").click()`);
   await until(`!!${q(".watch-layout.watch-immersive")}`, "volta a uma live na janela");
 
   // Canal sem outra live.
@@ -210,7 +210,7 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   assert.deepEqual(await evaluate(`(() => { const stage = ${miniStage}, view = stage.ownerDocument.defaultView; return {
     immersive: stage.classList.contains("watch-immersive-stage"), idle: stage.classList.contains("watch-idle"),
     glass: stage.querySelectorAll(".glass:not([hidden])").length, alongside: view.getComputedStyle(stage.querySelector(".watch-alongside")).display,
-    leave: stage.querySelector(".player-top > .btn").textContent }; })()`),
+    leave: stage.querySelector(".player-top > .btn:last-child").textContent }; })()`),
   { immersive: false, idle: false, glass: 0, alongside: "none", leave: "Sair" }, "Mini-player fica como antes, sem ocultar os controles");
   const notice = await evaluate(`(() => { const range = document.createRange(); range.selectNodeContents(${q(".popout-placeholder")});
     const { top, bottom } = range.getBoundingClientRect(); return (top + bottom) / 2; })()`);
@@ -222,7 +222,7 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
     detached: !!${q(".popout-placeholder")} })`), { page: "watch", state: "playing", detached: true }, "Esc na janela principal não encerra a live destacada");
   await evaluate(`${q(".popout-placeholder .btn")}.click()`);
   await until(`!!${q(".watch-immersive-stage")} && !${q(".popout-placeholder")}`, "volta ao modo imersivo");
-  assert.equal(await evaluate(`${q(".watch-immersive-stage .player-top > .btn")}.textContent`), "# geral");
+  assert.equal(await evaluate(`${q(".watch-immersive-stage .player-top > .btn:last-child")}.textContent`), "# geral");
   await evaluate("window.qaMiniRestore(); true");
 
   // Três temas na janela padrão e na mínima, com o seletor aberto.
