@@ -88,7 +88,7 @@ variáveis de texto existentes, inclusive seleção de SFU e URL pública do ins
 ## 4. Rotas
 
 Públicas: `GET /health`, `/`, `/watch`, `/login`, `/i/{código}` (viewer web), `/web.js`, `/web.css`,
-`/fonts/inter.woff2`, `GET /auth/providers`, `GET /auth/{discord|google}/start|callback`,
+`GET /auth/providers`, `GET /auth/{discord|google}/start|callback`,
 `POST /auth/exchange|register|login`, `GET /api/invites/preview?code=`.
 
 Com `Authorization: Bearer <sessão>` (WebSocket: subprotocolo `ms.<sessão>`):
@@ -148,9 +148,9 @@ de convite, abertura no app e download. Baixa latência (`jitterBufferTarget` e
 `playoutDelayHint` no mínimo), `object-fit: contain` (letterbox/pillarbox), tela cheia por botão,
 duplo clique ou tecla **F**, e HUD com resolução, FPS e bitrate.
 
-**Visual:** grafite e branco, sem cores de destaque. Tudo vem de variáveis em
-`viewer/shared/tokens.css` (superfícies, texto, bordas, raios, espaçamento, movimento). Fonte Inter
-vendorizada (`viewer/shared/fonts`, cópia em `apps/madscreen-app/public/fonts`), sem CDN.
+**Visual:** tema Cinema, com superfícies escuras, texto claro e vermelho para indicar uma live. Os estilos usam variáveis em
+`viewer/shared/tokens.css` (superfícies, texto, bordas, raios, espaçamento, movimento). As fontes Geist e Geist Mono são
+vendorizadas (`viewer/shared/fonts`, cópia em `apps/madscreen-app/public/fonts`), sem CDN.
 
 ## 7. Publicar o Worker
 

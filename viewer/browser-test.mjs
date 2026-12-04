@@ -65,18 +65,63 @@ try {
     const verifyRenderedFonts=async view=>{
       await evaluate('document.fonts.ready');
       const {root:documentRoot}=await send('DOM.getDocument');
-      for(const selector of ['h1','h2','h3','.btn','label','p','summary','input','strong','.channel-live-count']) {
-        const {nodeId}=await send('DOM.querySelector',{nodeId:documentRoot.nodeId,selector});
-        if(!nodeId)continue;
-        const {fonts}=await send('CSS.getPlatformFontsForNode',{nodeId});
-        if(!fonts.length)continue;
+      const labels = ['h1','h2','h3','.btn','label','p','summary','input','strong'];
+      const counters = ['.channel-live-count','.res-dimensions','.stat-value','.dock-age','.stage .volume-value'];
+      for (const selector of [...labels, ...counters]) {
+        const {nodeId} = await send('DOM.querySelector', {nodeId:documentRoot.nodeId, selector});
+        if (!nodeId) continue;
+        const {fonts} = await send('CSS.getPlatformFontsForNode', {nodeId});
+        if (!fonts.length) continue;
         result.renderedFonts.push({view,selector,fonts});
-        if(fonts.some(font=>font.glyphCount>0&&(!font.isCustomFont||!font.familyName.startsWith('Inter'))))throw Error('Fonte de reserva renderizada em '+view+' '+selector+': '+JSON.stringify(fonts));
+        const family = counters.includes(selector) ? 'Geist Mono' : 'Geist';
+        if (fonts.some(font => font.glyphCount > 0 && (!font.isCustomFont || font.familyName !== family))) {
+          throw Error('Fonte incorreta em ' + view + ' ' + selector + ': ' + JSON.stringify(fonts));
+        }
       }
     };
-    result.fonts=await evaluate(`Promise.race([Promise.all([400,500,600,700].map(async weight=>({weight,loaded:(await document.fonts.load(weight+' 16px "Inter"')).some(face=>face.status==='loaded')}))),new Promise((_,reject)=>setTimeout(()=>reject(Error('Timeout carregando Inter local')),15000))])`);
-    if(result.fonts.some(font=>!font.loaded))throw Error('Inter não carregou em todos os pesos');
-    result.checks.push('Inter local carregada nos pesos 400/500/600/700 com CDN bloqueado');
+    result.fonts = await evaluate(`Promise.race([
+      Promise.all([['Geist',400],['Geist',500],['Geist',600],['Geist',700],['Geist Mono',400]].map(async ([family,weight]) => ({
+        family, weight, loaded: (await document.fonts.load(weight + ' 16px "' + family + '"')).some(face => face.status === 'loaded'),
+      }))),
+      new Promise((_,reject) => setTimeout(() => reject(Error('Timeout carregando fontes Geist locais')),15000)),
+    ])`);
+    if (result.fonts.some(font => !font.loaded)) throw Error('Geist ou Geist Mono não carregou em todos os pesos testados');
+    result.checks.push('Geist local nos pesos 400/500/600/700 e Geist Mono com CDN bloqueado');
+
+    const baseStyles = await evaluate(`(() => {
+      const root = document.documentElement;
+      const theme = root.getAttribute('data-theme');
+      const fixture = document.createElement('div');
+      fixture.dataset.glass = 'solid';
+      fixture.innerHTML = '<button class="pk-close">Fechar</button><div class="glass"></div><div></div>';
+      document.body.append(fixture);
+      const [button, glass, solid] = fixture.children;
+      solid.style.background = 'var(--glass-solid)';
+      const focus = value => {
+        root.dataset.theme = value;
+        button.focus();
+        const style = getComputedStyle(button);
+        return [style.outlineWidth, style.outlineOffset, style.outlineStyle];
+      };
+      try {
+        const dark = focus('dark');
+        const contrast = focus('contrast');
+        root.dataset.theme = 'dark';
+        const motion = ['--t-fast','--t-base','--dur-fast','--dur-base','--dur-slow'].map(token =>
+          getComputedStyle(root).getPropertyValue(token).trim());
+        const glassStyle = getComputedStyle(glass);
+        return {dark, contrast, motion, solid: glassStyle.backgroundColor === getComputedStyle(solid).backgroundColor
+          && glassStyle.backdropFilter === 'none'};
+      } finally {
+        fixture.remove();
+        if (theme === null) root.removeAttribute('data-theme'); else root.setAttribute('data-theme', theme);
+      }
+    })()`);
+    if (baseStyles.dark.join() !== '2px,2px,solid' || baseStyles.contrast.join() !== '3px,2px,solid'
+      || !baseStyles.solid || baseStyles.motion.some(value => value !== '0ms')) {
+      throw Error('Foco, movimento reduzido ou vidro sólido divergiram: ' + JSON.stringify(baseStyles));
+    }
+    result.checks.push('Foco de 2/3 px, movimento reduzido e vidro sólido respeitam os tokens');
     const overlayBackgrounds=await evaluate(`(() => [...document.querySelectorAll('.stage .controls > .btn')].map(button=>getComputedStyle(button).backgroundColor))()`);
     if(!overlayBackgrounds.length||overlayBackgrounds.some(color=>color==='transparent'||color==='rgba(0, 0, 0, 0)'))throw Error('Controles sem fundo proprio perdem contraste sobre video claro');
     result.checks.push('Ajuda e tela cheia mantêm fundo opaco sobre vídeo claro');
@@ -253,8 +298,8 @@ try {
       if(!actionsVisible)throw Error('Ação essencial oculta ou cortada em '+width);
       if(width>=1280) {
         // Grade aprovada em 27/11/2026: servidores | barra lateral (canais, Sua transmissão, conta) | cabeçalho do canal + conteúdo | membros.
-        const positions=await evaluate(`(() => {const box=s=>document.querySelector(s).getBoundingClientRect();const rail=box('.directory-rail'),side=box('.server-navigation'),top=box('.channel-topbar'),share=box('[data-focuskey="share-here"]'),members=box('.server-members'),channels=box('.side-channels');return {width:innerWidth,railLeft:rail.left,railRight:rail.right,sideLeft:side.left,sideRight:side.right,sideTop:side.top,topLeft:top.left,topTop:top.top,topHeight:top.height,channelsTop:channels.top,shareInSide:share.left>=side.left&&share.right<=side.right&&share.top>=channels.bottom,membersLeft:members.left,membersRight:members.right};})()`);
-        if(positions.railLeft!==0||positions.railRight!==64||Math.abs(positions.railRight-positions.sideLeft)>1||positions.sideTop!==0||Math.abs(positions.sideRight-positions.topLeft)>1||positions.topTop!==0||positions.topHeight!==56||!positions.shareInSide||Math.abs(positions.membersRight-width)>1)throw Error('Composição diverge da referência: '+JSON.stringify(positions));
+        const positions=await evaluate(`(() => {const box=s=>document.querySelector(s).getBoundingClientRect();const rail=box('.directory-rail'),side=box('.server-navigation'),top=box('.channel-topbar'),share=box('[data-focuskey="share-here"]'),members=box('.server-members'),channels=box('.side-channels');const expectedRailWidth=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rail-w'));return {width:innerWidth,expectedRailWidth,railLeft:rail.left,railRight:rail.right,sideLeft:side.left,sideRight:side.right,sideTop:side.top,topLeft:top.left,topTop:top.top,topHeight:top.height,channelsTop:channels.top,shareInSide:share.left>=side.left&&share.right<=side.right&&share.top>=channels.bottom,membersLeft:members.left,membersRight:members.right};})()`);
+        if(positions.railLeft!==0||positions.railRight!==positions.expectedRailWidth||Math.abs(positions.railRight-positions.sideLeft)>1||positions.sideTop!==0||Math.abs(positions.sideRight-positions.topLeft)>1||positions.topTop!==0||positions.topHeight!==56||!positions.shareInSide||Math.abs(positions.membersRight-width)>1)throw Error('Composição diverge da referência: '+JSON.stringify(positions));
         await verifyRenderedFonts("servers");
         const counterAligned=await evaluate(`(() => {const badge=document.querySelector('.channel-live-count');if(!badge)return false;const box=badge.getBoundingClientRect();return box.width>=20&&box.height>=20&&badge.textContent==='2';})()`);
         if(!counterAligned)throw Error('Contador de lives ilegível em '+width);

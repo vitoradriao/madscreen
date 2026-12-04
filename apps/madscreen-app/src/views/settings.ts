@@ -13,7 +13,7 @@ export function createSettingsView(onLogout: () => Promise<void>, updates: Updat
   const account = el("div", { class: "stack tight" });
   const themeStatus = el("div", { class: "alerts", role: "status" });
   const theme = segmented<Theme>([
-    { value: "dark", label: "Grafite" },
+    { value: "dark", label: "Cinema" },
     { value: "light", label: "Papel" },
     { value: "contrast", label: "Alto contraste" },
   ], currentTheme(), value => {

@@ -2,9 +2,8 @@
 .pk-dialog { width: min(980px, 100%); max-height: min(740px, 100%); background: var(--surface-1); border: 1px solid var(--border-strong); border-radius: var(--r-lg); display: flex; flex-direction: column; overflow: hidden; }
 .pk-head { display: flex; align-items: center; justify-content: space-between; padding: var(--sp-5) var(--sp-5) var(--sp-2); }
 .pk-head h2 { font-size: var(--fs-xl); }
-.pk-close { all: unset; width: 36px; height: 36px; display: grid; place-items: center; background: var(--surface-2); border-radius: 50%; color: var(--text-2); cursor: pointer; }
+.pk-close { all: unset; width: var(--control-h); height: var(--control-h); display: grid; place-items: center; background: var(--surface-2); border-radius: 50%; color: var(--text-2); cursor: pointer; }
 .pk-close:hover { background: var(--surface-3); color: var(--text); }
-.pk-close:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .pk-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-3) var(--sp-5) var(--sp-4); }
 .pk-scope { margin: 0; padding: 0 var(--sp-5) var(--sp-3); }
 .pk-content { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
@@ -16,14 +15,13 @@
 .pk-suggestion .pk-info { flex: 1; }
 .pk-card { all: unset; box-sizing: border-box; display: flex; flex-direction: column; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; cursor: pointer; transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease); }
 .pk-card:hover { border-color: var(--text-2); background: var(--surface-3); }
-.pk-card:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .pk-thumb { aspect-ratio: 16 / 9; background: var(--video-bg); display: grid; place-items: center; border-bottom: 1px solid var(--border); }
 .pk-thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .pk-nothumb { color: var(--text-3); font-size: var(--fs-xs); }
 .pk-info { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3); min-width: 0; }
-.pk-icon { width: 24px; height: 24px; flex: none; }
+.pk-icon { width: var(--avatar-xs); height: var(--avatar-xs); flex: none; }
 .pk-icon-empty { display: grid; place-items: center; background: var(--surface-3); border: 1px solid var(--border-strong); border-radius: var(--r-sm); color: var(--text-2); }
-.pk-icon-empty .icon { width: 14px; height: 14px; }
+.pk-icon-empty .icon { width: var(--icon-sm); height: var(--icon-sm); }
 .pk-meta { min-width: 0; }
 .pk-title { font-weight: var(--fw-medium); font-size: var(--fs-sm); white-space: normal; overflow-wrap: anywhere; }
 .pk-sub { color: var(--text-3); font-size: var(--fs-xs); white-space: normal; overflow-wrap: anywhere; }
@@ -31,12 +29,11 @@
 .pk-audio { padding: var(--sp-3) var(--sp-5); margin-bottom: var(--sp-3); border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: var(--sp-2); }
 .pk-audio-title { font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--text-2); }
 .pk-audio-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--sp-1) var(--sp-4); }
-.pk-check { display: flex; align-items: center; gap: var(--sp-3); padding: 6px var(--sp-2); border-radius: var(--r-sm); cursor: pointer; min-width: 0; }
+.pk-check { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-1h) var(--sp-2); border-radius: var(--r-sm); cursor: pointer; min-width: 0; }
 .pk-check:hover { background: var(--surface-2); }
-.pk-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--text); cursor: pointer; }
+.pk-check input { flex: none; width: var(--sp-4); height: var(--sp-4); margin: 0; accent-color: var(--text); cursor: pointer; }
 .pk-check input:disabled { cursor: default; opacity: .5; }
 .pk-check:has(input:disabled) { opacity: .6; cursor: default; }
-.pk-check input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .pk-check-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .pk-check-label { font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .pk-check-hint { color: var(--text-3); font-size: var(--fs-xs); overflow-wrap: anywhere; }

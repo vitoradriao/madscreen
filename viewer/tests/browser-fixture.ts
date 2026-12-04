@@ -191,7 +191,7 @@ try {
   const savePreference = Storage.prototype.setItem;
   Storage.prototype.setItem = () => { throw Error('Armazenamento indisponível'); };
   try {
-    themeButton('Grafite').click();
+    themeButton('Cinema').click();
     check(currentTheme() === 'contrast' && themeButton('Alto contraste').getAttribute('aria-checked') === 'true' && settings.root.textContent?.includes('Não foi possível salvar o tema'), 'Falha de armazenamento conserva o tema aplicado e a seleção da conta');
   } finally { Storage.prototype.setItem = savePreference; }
   videoSurface.remove(); setTheme('dark');

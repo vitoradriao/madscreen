@@ -107,7 +107,7 @@ try{
   await act('demo.login()');await textClick('Entrar sem Discord');await textClick('Entrar com chave');await capture('login-chave','Entrar com chave de recuperação','Entrada → Entrar sem Discord → Entrar com chave → usuário e chave.');
   await reset();await act("demo.page('share');demo.shareState({})");await act("document.querySelector('.share-diagnostics').open=true;document.querySelector('.server-page').scrollTop=99999");await capture('diagnostico-rodape','Diagnóstico da transmissão: conteúdo completo','Minha transmissão → Detalhes e diagnóstico → rolar até o fim.','Estado e métricas fictícios, sem medição de desempenho.');
   // Verificação do produto nos três temas, sem sessões remotas.
-  for(const [theme,label] of [['dark','Grafite'],['light','Papel'],['contrast','Alto contraste']]) {
+  for(const [theme,label] of [['dark','Cinema'],['light','Papel'],['contrast','Alto contraste']]) {
     await reset();await act("demo.page('settings')");
     await textClick('Aparência');await textClick(label);
     if(await evaluate('document.documentElement.dataset.theme')!==theme)throw Error('Tema não aplicado: '+theme);
@@ -119,7 +119,7 @@ try{
     await capture('player-'+theme,'Player — '+label,'Assistir → mostrar controles no tema '+label);
     if(await evaluate('document.querySelector(".watch-panel video").srcObject.id')!==before)throw Error('Captura alterou mídia');
   }
-  await reset();await act("demo.page('settings')");await textClick('Aparência');await textClick('Grafite');
+  await reset();await act("demo.page('settings')");await textClick('Aparência');await textClick('Cinema');
   await reset();await act('demo.notice()');await capture('aviso-atualizacao','Aviso de atualização','Consulta encontra versão disponível; sem baixar ou instalar');
   await act("demo.page('share');demo.shareState({phase:'starting'})");await capture('iniciando','Iniciando transmissão','Estado do supervisor; Cancelar continua disponível');
   await act("demo.shareState({phase:'stopping'})");await capture('parando','Parando transmissão','Estado do supervisor');

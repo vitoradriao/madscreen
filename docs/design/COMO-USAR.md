@@ -26,7 +26,7 @@ sem alteração do app instalado pelo agente. Cobertura, evidências e limites e
 | `telas/*.png` | Imagem de cada tela no tema Grafite, para comparar o resultado. |
 | `assets/` | Ícones (mesmos paths de `viewer/shared/icons.ts`) e logos. |
 
-A fonte é a Inter que já está em `apps/madscreen-app/public/fonts/inter.woff2`.
+Os previews v2 usam a [Inter local](fonts/inter.woff2), sob [SIL OFL 1.1](fonts/LICENSE-inter).
 
 ## Tela do design → captura do inventário (`GUIA.md` do pacote de redesign)
 
@@ -66,7 +66,7 @@ A fonte é a Inter que já está em `apps/madscreen-app/public/fonts/inter.woff2
 
 - `node tools/ui/sync-design.mjs` copia os tokens/componentes para
   `viewer/shared/design-tokens.css` e `design-components.css`, ajustando apenas o
-  caminho da Inter local. Os arquivos de referência deste diretório são preservados.
+  caminho das fontes Geist do redesign v3. Os arquivos de referência deste diretório são preservados.
 - `viewer/shared/redesign.css` adapta as classes/estrutura funcionais às referências;
   `tokens.css` mantém a compatibilidade anterior em uma camada de menor prioridade.
 - `node tools/ui/capture-redesign.mjs` reproduz a galeria local com backend, IPC e
