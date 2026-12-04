@@ -52,8 +52,14 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
 
   await viewport(1440, 900);
   await evaluate("document.documentElement.dataset.theme = 'dark'; document.getElementById('app-browser-qa').disabled = false; document.getElementById('web-browser-qa').disabled = true");
+  // A minificação do instalador converte 2500ms em 2.5s.
+  await evaluate('document.documentElement.style.setProperty("--controls-idle", "2.5s")');
   await mount();
   await open();
+  assert.notEqual(await evaluate(`getComputedStyle(${q(".watch-layout.watch-immersive")}).position`), "fixed",
+    "Assistir abre em modo teatro com rolagem, fora da camada fixa");
+  assert.equal(await evaluate(`!document.fullscreenElement && !${q("[data-window-fs]")}`), true,
+    "Assistir não aciona tela cheia");
   const opened = await evaluate(`(() => ({
     immersive: !!${q(".watch-layout.watch-immersive")},
     page: window.watch.page(),
@@ -69,27 +75,37 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   }))()`);
   assert.deepEqual({ ...opened, meta: opened.meta.split(" · ")[0] }, {
     immersive: true, page: "watch", back: "# geral", name: "Bruno", meta: "Neon Run — capítulo 4", viewers: "3 espectadores",
-    resolution: "Auto · 1080p", rail: "hidden", glass: ["who", "watch-spectators", "btn", "controls", "watch-alongside-picker"], titlebarLeft: 720, starts: 1,
+    resolution: "Auto · 1080p", rail: "visible", glass: ["who", "watch-spectators", "btn", "controls", "watch-alongside-picker"], titlebarLeft: 336, starts: 1,
   });
+  // Teatro: vídeo predominante na primeira tela; a rolagem alcança as estatísticas abaixo dele.
+  const theater = await evaluate(`(() => {
+    const stage = ${q(".watch-immersive-stage")}.getBoundingClientRect(), stats = ${q(".player-stats")};
+    stats.scrollIntoView({ block: "end" });
+    const r = stats.getBoundingClientRect();
+    return { height: Math.round(stage.height), below: r.top >= stage.bottom, stats: !stats.hidden && getComputedStyle(stats).display !== "none",
+      reached: r.bottom <= innerHeight, servers: getComputedStyle(${q(".server-navigation")}).visibility };
+  })()`);
+  assert.deepEqual(theater, { height: 630, below: true, stats: true, reached: true, servers: "visible" }, "Modo teatro");
+  await evaluate(`${q(".server-page")}.scrollTop = 0; true`);
   const full = await layout();
-  assert.deepEqual(full.stage, [0, 0, 1440, 900], "A live ocupa a janela");
   assert.ok(full.inside && !full.overlaps.length && !full.clipped.length, JSON.stringify(full));
 
   // Tempo de inatividade: 2,5 s sem mouse; com movimento reduzido a transição é imediata, sem ele usa --dur-slow.
-  await evaluate("document.activeElement.blur(); true");
+  await evaluate(`${q(".watch-layout")}.focus(); true`);
   await move(700, 400);
   await wait(2300);
-  assert.equal(await idle(), false, "Antes de 2,5 s os controles continuam");
+  assert.equal(await idle(), false, "Com a duração em segundos, antes de 2,5 s os controles continuam");
   await wait(400);
   assert.equal(await idle(), true, "Depois de 2,5 s sem mouse os controles somem");
   const hidden = await evaluate(`[".player-top", ".controls", ".watch-shortcuts", "#titlebar"].map(selector => getComputedStyle(document.querySelector(selector)).opacity)`);
-  assert.deepEqual(hidden, ["0", "0", "0", "0"]);
+  assert.deepEqual(hidden, ["0", "0", "0", "1"], "No teatro a barra de título fica fora do vídeo e não some");
   assert.equal(await evaluate(`getComputedStyle(${q(".controls")}).transitionDuration`), "0s");
   await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
   assert.equal(await evaluate(`getComputedStyle(${q(".controls")}).transitionDuration`), "0.24s");
   await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   await move(720, 420);
   assert.equal(await idle(), false, "Movimento revela os controles");
+  await evaluate('document.documentElement.style.removeProperty("--controls-idle")');
 
   // Tab revela e o foco de teclado segura os controles.
   await wait(2700);
@@ -269,8 +285,9 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   await evaluate("Object.keys(localStorage).filter(key => key.startsWith('ms.audio')).forEach(key => localStorage.removeItem(key)); window.watch.blockAutoplay(); true");
   await open("carol");
   await until(`!${q(".watch-immersive-stage .audio-unlock")}.hidden`, "aviso de som bloqueado");
-  const unlock = await evaluate(`(() => { const r = ${q(".audio-unlock")}.getBoundingClientRect(); return [Math.round(r.left + r.width / 2), r.top > innerHeight / 3 && r.bottom < innerHeight * 2 / 3 + 80]; })()`);
-  assert.ok(Math.abs(unlock[0] - 720) <= 2 && unlock[1], JSON.stringify(unlock));
+  const unlock = await evaluate(`(() => { const r = ${q(".audio-unlock")}.getBoundingClientRect(), s = ${q(".watch-immersive-stage")}.getBoundingClientRect();
+    return [Math.round(r.left + r.width / 2 - (s.left + s.width / 2)), Math.round(r.top + r.height / 2 - (s.top + s.height / 2))]; })()`);
+  assert.ok(Math.abs(unlock[0]) <= 2 && Math.abs(unlock[1]) <= 80, "Aviso de som no centro do vídeo: " + JSON.stringify(unlock));
   await shot("som-bloqueado-1440");
   await evaluate(`${q(".audio-unlock")}.click()`);
   assert.equal(await evaluate(`${q(".audio-unlock")}.hidden`), true);
@@ -308,7 +325,7 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
       await move(width / 2, height / 3);
       if (await evaluate(`${q(".watch-alongside-picker")}.hidden`)) await press("l", 76);
       const frame = await layout();
-      assert.deepEqual(frame.stage, [0, 0, width, height]);
+      assert.equal(frame.stage[3] - frame.stage[1], Math.round(height * 0.7), "Vídeo com 70% da altura da janela");
       assert.ok(frame.inside && !frame.overlaps.length && !frame.clipped.length, `${label} ${width}: ${JSON.stringify(frame)}`);
       layouts.push({ width, height, theme: label, ...frame });
       await shot(`${label}-${width}`);
@@ -363,15 +380,15 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   await mount(false);
   await open();
   const web = await layout();
-  assert.deepEqual(web.stage, [0, 0, 1440, 900]);
-  assert.equal(await evaluate(`getComputedStyle(${q(".topbar")}).display`), "none");
+  assert.equal(web.stage[3] - web.stage[1], 630, "Viewer web também abre em teatro");
+  assert.equal(await evaluate(`getComputedStyle(${q(".watch-layout.watch-immersive")}).position !== "fixed" && getComputedStyle(${q(".topbar")}).display !== "none"`), true);
   await shot("web-1440");
   await press("Escape", 27);
   assert.deepEqual(await evaluate(`({ directory: !!${q("main .server-view")}, focus: document.activeElement.dataset.focuskey })`), { directory: true, focus: "watch-bruno" });
   await evaluate("window.watch.dispose(); document.getElementById('app-browser-qa').disabled = false; document.getElementById('web-browser-qa').disabled = true");
 
   return { layouts, checks: [
-    "Assistir: uma live ocupa a janela com topo e pílula em vidro, Auto · 1080p, espectadores e # geral",
+    "Assistir: modo teatro sem tela cheia, vídeo com 70% da altura, servidores visíveis e estatísticas alcançadas pela rolagem; topo e pílula em vidro, Auto · 1080p, espectadores e # geral",
     "Assistir: controles somem após 2,5 s sem mouse, voltam com movimento e Tab, e não somem com foco de teclado, ajuda ou seletor",
     "Assistir: transição de 240 ms e imediata com movimento reduzido",
     "Assistir: M, I, L e Esc em camadas (seletor, ajuda, tela cheia, canal)",

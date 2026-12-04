@@ -1013,14 +1013,17 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
     stage.classList.toggle("watch-immersive-stage", active);
     for (const node of [controls, leave, who, spectators]) node.classList.toggle("glass", active);
     if (active) {
-      const idle = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--controls-idle"));
-      idleDelay = Number.isFinite(idle) ? idle : 2500;
+      stage.after(playerStats);
+      const idle = getComputedStyle(document.documentElement).getPropertyValue("--controls-idle").trim();
+      const duration = parseFloat(idle);
+      idleDelay = Number.isFinite(duration) ? duration * (idle.endsWith("s") && !idle.endsWith("ms") ? 1000 : 1) : 2500;
       document.addEventListener("pointermove", onWatchPointer);
       document.addEventListener("pointerdown", onWatchPointer);
       document.addEventListener("focusin", revealTitlebarFocus);
       document.addEventListener("focusout", revealTitlebarFocus);
       revealControls();
     } else {
+      controls.insertBefore(playerStats, resolution);
       if (stage.hasAttribute("data-window-fs")) void options.exitNativeFullscreen?.(stage).catch(() => undefined);
       clearTimeout(idleTimer);
       closePicker(false);

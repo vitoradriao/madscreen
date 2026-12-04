@@ -244,20 +244,27 @@
   .stage .audio-ctl { gap: 2px; padding-right: var(--sp-2); }
   .stage .audio-ctl .volume { width: 48px; }
 }
-/* Uma live expandida ocupa a janela. Tela dividida, compacto e mini-player mantêm o layout existente. */
+/* Uma live expandida mantém o vídeo predominante no fluxo de leitura. */
 .watch-resolution, .watch-alongside, .watch-shortcuts, .watch-portrait, .watch-metadata, .watch-spectators { display: none; }
 .watch-layout.watch-immersive {
-  position: fixed; inset: 0; z-index: var(--z-video-chrome); background: var(--video-bg);
   display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); gap: 0; outline: none;
 }
-.watch-immersive > .watch-toolbar, .web-watching:has(.watch-immersive) > .btn,
-#app:has(.web-watching .watch-immersive) > .topbar { display: none; }
+.watch-layout.watch-immersive:has(.watch-immersive-stage[data-window-fs], .popout-placeholder) {
+  position: fixed; inset: 0; z-index: var(--z-video-chrome); background: var(--video-bg);
+}
+.watch-immersive > .watch-toolbar, .web-watching:has(.watch-immersive) > .btn { display: none; }
 .watch-layout.watch-immersive .watch-grid, .watch-immersive .watch-slot,
 .watch-immersive .watch-panel { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; min-height: 0; gap: 0; }
 .watch-immersive .watch-slot { padding: 0; border: 0; }
-.watch-immersive .watch-panel > .stage, .watch-layout.watch-immersive .watch-panel > .popout-placeholder {
+.watch-immersive .watch-panel > .stage {
+  grid-area: 1 / 1; height: 70dvh; aspect-ratio: auto;
+}
+.watch-immersive .watch-panel > .stage:is([data-window-fs], :fullscreen),
+.watch-layout.watch-immersive .watch-panel > .popout-placeholder {
   grid-area: 1 / 1; height: 100%; aspect-ratio: auto; border: 0; border-radius: 0; outline: none;
 }
+.watch-immersive .watch-panel > .player-stats { grid-row: 2; margin-block-start: var(--sp-2); color: var(--text-2); font-size: var(--fs-xs); }
+.watch-immersive .watch-panel:has(> .stage[data-window-fs]) > .player-stats { display: none; }
 .watch-immersive .watch-panel > .banner:not([hidden]) {
   grid-area: 1 / 1; margin: 0; align-self: center; justify-self: center; max-width: calc(100% - var(--sp-7));
 }
@@ -286,7 +293,7 @@
 .watch-immersive-stage.watch-idle > .player-top > .btn { pointer-events: none; }
 .watch-immersive-stage .watch-resolution, .watch-immersive-stage .watch-metadata { display: inline; white-space: nowrap; }
 .watch-immersive-stage .watch-metadata:empty, .watch-immersive-stage .watch-spectators:empty,
-.watch-immersive-stage .player-stats, .watch-immersive-stage .who > .faint { display: none; }
+.watch-immersive-stage .who > .faint { display: none; }
 .watch-immersive-stage .watch-portrait, .watch-immersive-stage .watch-spectators, .watch-immersive-stage .watch-alongside { display: inline-flex; flex: none; }
 .watch-immersive-stage .watch-portrait .avatar, .watch-alongside-choice .avatar { width: var(--sp-7); height: var(--sp-7); font-size: var(--fs-xs); }
 .watch-immersive-stage .watch-shortcuts { display: block; position: absolute; z-index: 2; right: var(--sp-4); bottom: var(--sp-3); font-size: var(--fs-xs); color: var(--on-video); text-shadow: 0 1px 4px var(--video-bg); }
@@ -295,7 +302,9 @@
 .watch-immersive-stage.watch-reconnecting video { opacity: .4; }
 .watch-alongside-picker {
   position: absolute; z-index: var(--z-popover); inset: auto auto calc(var(--sp-5) + var(--control-h-lg) + var(--sp-3)) 50%; transform: translateX(-50%);
-  display: grid; gap: var(--sp-3); width: min(320px, calc(100% - var(--sp-6))); max-height: calc(100% - 120px); overflow: auto;
+  /* Cabe entre o topo e a pílula de controles, mesmo no palco baixo do teatro. */
+  display: grid; gap: var(--sp-3); width: min(320px, calc(100% - var(--sp-6))); overflow: auto;
+  max-height: calc(100% - 2 * var(--control-h-lg) - 2 * var(--sp-4) - var(--sp-5) - var(--sp-3) - var(--sp-2));
   padding: var(--sp-4); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-floating);
 }
 .watch-alongside-choice { justify-content: flex-start; gap: var(--sp-2); height: auto; padding-block: var(--sp-2); text-align: start; overflow-wrap: anywhere; }
@@ -303,7 +312,8 @@
 /* Sem espaço ao lado da pílula, as dicas saem; as teclas continuam valendo. */
 @container (max-width: 1100px) { .watch-immersive-stage .watch-shortcuts { display: none; } }
 @container (max-width: 560px) {
-  .watch-immersive-stage .controls .control-label, .watch-immersive-stage .watch-metadata, .watch-immersive-stage .watch-spectators { display: none; }
+  .watch-immersive-stage .controls .control-label, .watch-immersive-stage .watch-metadata, .watch-immersive-stage .watch-spectators,
+  .watch-immersive-stage .watch-resolution { display: none; }
   .watch-immersive-stage .audio-ctl .volume { width: min(14vw, 76px); }
 }
 
