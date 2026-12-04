@@ -1,3 +1,4 @@
+import { checkSidebar } from "./tests/sidebar-browser-test.mjs";
 import { readCss } from '../tools/ui/read-css.mjs';
 import { build } from "esbuild";
 import { createServer } from "node:http";
@@ -126,7 +127,7 @@ try {
     if(!overlayBackgrounds.length||overlayBackgrounds.some(color=>color==='transparent'||color==='rgba(0, 0, 0, 0)'))throw Error('Controles sem fundo proprio perdem contraste sobre video claro');
     result.checks.push('Ajuda e tela cheia mantêm fundo opaco sobre vídeo claro');
     await evaluate(`(() => {
-      const style=document.createElement('style');style.textContent=${JSON.stringify(appCss)}+${JSON.stringify(pickerCss)};document.head.append(style);
+      const style=document.createElement('style');style.id='app-browser-qa';style.textContent=${JSON.stringify(appCss)}+${JSON.stringify(pickerCss)};document.head.append(style);
       document.body.style.padding='0';
       const layout=document.querySelector('.watch-layout');
       const shell=document.createElement('div');shell.className='shell watching';
@@ -301,7 +302,7 @@ try {
         const positions=await evaluate(`(() => {const box=s=>document.querySelector(s).getBoundingClientRect();const rail=box('.directory-rail'),side=box('.server-navigation'),top=box('.channel-topbar'),share=box('[data-focuskey="share-here"]'),members=box('.server-members'),channels=box('.side-channels');const expectedRailWidth=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rail-w'));return {width:innerWidth,expectedRailWidth,railLeft:rail.left,railRight:rail.right,sideLeft:side.left,sideRight:side.right,sideTop:side.top,topLeft:top.left,topTop:top.top,topHeight:top.height,channelsTop:channels.top,shareInSide:share.left>=side.left&&share.right<=side.right&&share.top>=channels.bottom,membersLeft:members.left,membersRight:members.right};})()`);
         if(positions.railLeft!==0||positions.railRight!==positions.expectedRailWidth||Math.abs(positions.railRight-positions.sideLeft)>1||positions.sideTop!==0||Math.abs(positions.sideRight-positions.topLeft)>1||positions.topTop!==0||positions.topHeight!==56||!positions.shareInSide||Math.abs(positions.membersRight-width)>1)throw Error('Composição diverge da referência: '+JSON.stringify(positions));
         await verifyRenderedFonts("servers");
-        const counterAligned=await evaluate(`(() => {const badge=document.querySelector('.channel-live-count');if(!badge)return false;const box=badge.getBoundingClientRect();return box.width>=20&&box.height>=20&&badge.textContent==='2';})()`);
+        const counterAligned=await evaluate(`(() => {const badge=document.querySelector('.channel-live-count');if(!badge)return false;const box=badge.getBoundingClientRect();return box.width>=20&&box.height>=20&&badge.textContent==='2 ao vivo';})()`);
         if(!counterAligned)throw Error('Contador de lives ilegível em '+width);
         result.directoryPositions.push(positions);
       }
@@ -401,6 +402,10 @@ try {
       }
     }
     await evaluate('window.disposeMenuDirectory()');
+    const webCss = await readFile(new URL("web/web.css", import.meta.url), "utf8");
+    await evaluate(`(() => { const style = document.createElement('style'); style.id = "web-browser-qa"; style.textContent = ${JSON.stringify(webCss)}; document.head.prepend(style); style.disabled = true; })()`);
+    result.sidebarLayouts = await checkSidebar({ evaluate, send, viewport, output });
+    result.checks.push('Rail e lateral com 14 canais: grade, filtro, foco, atalhos e avatares', 'Contorno dos três botões de título inteiro nos três temas', 'Ctrl+K da barra de título foca o filtro visível', 'Enter mantém o servidor focado visível na barra rolada');
     result.checks.push('Menus de servidor, canal, membro e adicionar ficam inteiros, sem contorno nas ações, inclusive após redimensionar');
   }
   await writeFile(path.join(output,"result.json"),JSON.stringify(result,null,2));

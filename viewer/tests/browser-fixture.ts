@@ -1,3 +1,4 @@
+import { mountSidebar } from "./sidebar-fixture";
 import { checkFriends } from "./friends-fixture";
 import { createLogin, createWatchLayout } from "../shared/ui";
 import { showTrayNotice } from "../../apps/madscreen-app/src/tray-notice";
@@ -17,6 +18,8 @@ import { checkShareHistory } from "./share-history-fixture";
 import { Room, RoomEvent, publication, track } from "./fake-sdk.mjs";
 import { icon } from "../shared/icons";
 import { currentTheme, initializeTheme, setTheme } from "../shared/theme";
+
+Object.assign(window, { mountSidebar });
 
 const checks: string[] = [];
 const check = (condition: unknown, name: string): void => { if (!condition) throw new Error(name); checks.push(name); };
@@ -395,7 +398,7 @@ try {
     {...liveUser("bruno"),displayName:"Bruno com um nome bastante longo",role:"member"},
     {...liveUser("carol"),displayName:"Carol",role:"member",online:false},
   ],channels:[{id:"general",name:"Geral",live:[countedBob,countedCarol]},{id:"second",name:"Jogos",live:[]}]}]} as any);
-  check(ownerDirectory.root.querySelector('.channel-live-count')?.textContent==='2',"Abas do canal mostram quantidade de lives; espectadores permanecem nas miniaturas");
+  check(ownerDirectory.root.querySelector('.channel-live-count')?.textContent==='2 ao vivo',"Lista lateral mostra quantidade de lives; espectadores permanecem nas miniaturas");
   ownerDirectory.setConnected(true);
   (window as any).directoryUiHtml=ownerDirectory.root.outerHTML;
   (window as any).mountMenuDirectory = () => {
