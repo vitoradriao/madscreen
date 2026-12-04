@@ -7,7 +7,7 @@ import { toggleFullscreen } from "./fullscreen";
 import { openMiniPlayer } from "../mini-player";
 
 export interface WatchView extends View {
-  watch(friend: Pick<FriendView, "username" | "displayName">): void;
+  watch(friend: Pick<FriendView, "username" | "displayName">, chooseAnother?: boolean): void;
   panel: WatchLayout;
   compact: HTMLElement;
 }
@@ -22,11 +22,12 @@ export function createWatchView(onExpand: () => void, onAdd?: () => void): Watch
   const collapse = el("button", { class: "btn ghost sm", type: "button", textContent: "Recolher player" });
   collapse.setAttribute("aria-expanded", "true");
   const compact = el("aside", { class: "watch-compact", hidden: true }, el("div", { class: "watch-compact-head row" }, expand, collapse));
-  collapse.addEventListener("click", () => {
-    const folded = compact.classList.toggle("collapsed");
+  function setCollapsed(folded: boolean): void {
+    compact.classList.toggle("collapsed", folded);
     collapse.textContent = folded ? "Mostrar vídeo" : "Recolher player";
     collapse.setAttribute("aria-expanded", String(!folded));
-  });
+  }
+  collapse.addEventListener("click", () => setCollapsed(!compact.classList.contains("collapsed")));
   compact.setAttribute("aria-label", "Transmissão em reprodução");
   const panel = createWatchLayout(client, {
     ...(onAdd ? { onAdd } : {}),
@@ -62,9 +63,10 @@ export function createWatchView(onExpand: () => void, onAdd?: () => void): Watch
       compact.hidden = true;
       panel.dispose();
     },
-    watch(friend) {
+    watch(friend, chooseAnother) {
       panel.watch(friend);
       started = true;
+      if (chooseAnother && panel.count === 1) setCollapsed(true);
       (visible ? root : compact).append(panel.root);
       if (visible) empty.remove();
       compact.hidden = visible;

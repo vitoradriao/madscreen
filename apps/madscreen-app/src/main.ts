@@ -72,7 +72,13 @@ async function showShell(): Promise<void> {
     onOpenWatch: () => select("watch"),
     onOpenShare: () => select("share"),
     watchLabel: username => watch.panel.actionLabel(username),
-    onWatch: (friend: FriendView) => { select("watch"); watch.watch(friend); },
+    watchCount: () => watch.panel.count,
+    onWatch: (friend: FriendView, alongside) => {
+      if (!alongside) select("watch");
+      watch.watch(friend, alongside);
+      if (alongside && watch.panel.count === 2) select("watch");
+      servers.show();
+    },
     onDirectShare: friend => { select("share"); share.startWithFriend(friend); },
     onShare: target => { select("share"); share.startInChannel(target); },
     onSnapshot: next => { receivedSnapshot = true; updateDirectory(next); },
@@ -166,7 +172,7 @@ async function showShell(): Promise<void> {
     });
     return joining;
   };
-  void client.servers().then(next => { if (!receivedSnapshot) updateDirectory(next); }).catch(error => { if (!disposed) servers.showError(error); });
+  void client.servers().then(next => { if (!receivedSnapshot) updateDirectory(next); }).catch(error => { if (!disposed && !receivedSnapshot) servers.showError(error); });
   void processInvite();
   hub = client.connectHub({
     onSnapshot(next: Snapshot) { receivedSnapshot = true; updateDirectory(next); },
