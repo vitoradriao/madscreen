@@ -98,6 +98,12 @@ export function mountWatch(app: boolean, media: WatchMedia) {
   return {
     update,
     page: () => active,
+    /** Volta ao diretório sem fechar as lives (no viewer web, como "Assistir outra"). */
+    showDirectory() {
+      if (view) return select("servers");
+      directory.show();
+      document.querySelector("main")!.replaceChildren(directory.root);
+    },
     tracks: (owner: string, audio = true) => media.sendTracks(owner, audio),
     /** Conexões LiveKit ainda abertas por transmissão (a terceira live não pode somar uma). */
     connected: () => media.connected(),

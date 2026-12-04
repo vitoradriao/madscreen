@@ -1460,7 +1460,9 @@ export function createWatchLayout(client: MadClient, options: WatchOptions & {
     dialog.addEventListener("close", () => {
       if (limitDialog === dialog) limitDialog = null;
       dialog.remove();
-      if (opener?.isConnected) opener.focus();
+      // O botão que abriu o diálogo pode ter sido escondido ao mostrar a tela de assistir: o foco vai para a tela selecionada.
+      const target = [opener, selectors[selected]].find(node => node?.isConnected && node.getClientRects().length > 0 && !node.closest("[inert]"));
+      (target ?? root).focus({ preventScroll: true });
     }, { once: true });
     limitDialog = dialog;
     document.body.append(dialog);
