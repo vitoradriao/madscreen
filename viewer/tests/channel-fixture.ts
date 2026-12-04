@@ -1,5 +1,8 @@
 import { MadClient, type FriendView, type Snapshot, type UserView } from "../shared/client";
+import { el } from "../shared/dom";
 import { createServers } from "../shared/servers-ui";
+import { createUpdateController } from "../../apps/madscreen-app/src/updates";
+import { createSettingsView } from "../../apps/madscreen-app/src/views/settings";
 import { mountDirectoryShell } from "./sidebar-fixture";
 
 const ana = { id: "ana", username: "ana", displayName: "Ana", avatar: null };
@@ -31,11 +34,19 @@ export function mountChannel(app = true) {
       expiresAt: Math.floor(Date.now() / 1000) + 7 * 86400, maxUses: 5 };
   };
   let watchedCount = 0;
+  const updates = app ? createUpdateController() : null;
+  const settings = updates ? createSettingsView(async () => {}, updates) : null;
   const directory = createServers(client, {
     onWatch(stream, alongside = false) { watchCalls.push({ name: stream.displayName, alongside }); },
     watchCount: () => watchedCount,
-    ...(app ? { onShare: target => shareCalls.push(target.channelId) } : {}),
+    ...(app ? {
+      onShare: target => shareCalls.push(target.channelId),
+      onSettings: () => { directory.setPage("settings"); settings?.show?.(); },
+      onOpenDirectory: () => { settings?.hide?.(); directory.setPage("servers"); directory.show(); },
+    } : {}),
   });
+  if (settings) directory.pageHost.append(settings.root,
+    el("div", { hidden: true }, el("div", { class: "stage qa-media" }), el("div", { class: "tile qa-media" })));
   mountDirectoryShell(directory.root, app);
   directory.setConnected(true);
 
@@ -77,6 +88,8 @@ export function mountChannel(app = true) {
     },
     dispose() {
       directory.dispose();
+      settings?.dispose?.();
+      updates?.dispose();
       if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
       else Reflect.deleteProperty(navigator, "clipboard");
     },

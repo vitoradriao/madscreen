@@ -26,6 +26,15 @@ export async function checkChannel({ evaluate, send, viewport, output }) {
   })`);
   const closeTo = (actual, expected) => assert.ok(actual.every((value, index) => Math.abs(value - expected[index]) <= 4),
     `Encontrado ${actual}; referência ${expected}`);
+  const focusedBounds = () => evaluate(`(() => {
+    const main = document.querySelector(".channel-main");
+    const node = document.activeElement;
+    const style = getComputedStyle(node);
+    const outline = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+    const card = node.getBoundingClientRect(), panel = main.getBoundingClientRect();
+    return { key: node.dataset.focuskey, scroll: main.scrollTop, top: card.top - outline - panel.top,
+      bottom: panel.top + main.clientHeight - card.bottom - outline, keyboard: node.matches(":focus-visible") };
+  })()`);
 
   const layouts = [];
   await viewport(1440, 900);
@@ -48,15 +57,15 @@ export async function checkChannel({ evaluate, send, viewport, output }) {
   await shot("carregando-1440");
   await evaluate("window.channel.showError(new Error('Falha de teste'))");
   assert.equal(await hasSkeleton(), false);
-  assert.match(await evaluate("document.querySelector('.server-view .banner.error').textContent"), /Falha de teste/);
+  assert.match(await evaluate("document.querySelector('.server-view > .stack > .banner.error').textContent"), /Falha de teste/);
   await evaluate("window.channel.setRetryResponse('Falhou de novo')");
   await click("retry-directory");
-  assert.match(await evaluate("document.querySelector('.server-view .banner.error').textContent"), /Falhou de novo/);
+  assert.match(await evaluate("document.querySelector('.server-view > .stack > .banner.error').textContent"), /Falhou de novo/);
   await evaluate("window.channel.setRetryResponse()");
   await click("retry-directory");
   await wait(340);
   assert.equal(await hasSkeleton(), false);
-  assert.equal(await evaluate("!!document.querySelector('.server-view .banner.error')"), false);
+  assert.equal(await evaluate("!!document.querySelector('.server-view > .stack > .banner.error')"), false);
 
   await mount();
   await evaluate("window.channel.showError(new Error('Falha rápida'))");
@@ -172,6 +181,40 @@ export async function checkChannel({ evaluate, send, viewport, output }) {
   assert.equal(await evaluate("document.querySelector('.channel-main').scrollTop"), scrollTop);
   assert.equal(await focused(), "channel-copy-invite", "Atualização preserva a altura e o foco do convite na grade");
 
+  await evaluate("window.channel.update(0)");
+  await focus("empty-share");
+  await press("Tab", 9);
+  const discovery = "also-other-0-geral-gui";
+  assert.equal(await focused(), discovery);
+  const initial = await focusedBounds();
+  await evaluate(`document.querySelector('.channel-main').scrollTop += ${6 - initial.bottom}`);
+  const before = await focusedBounds();
+  assert.ok(before.keyboard && before.top >= 0 && before.bottom >= 4 && before.bottom <= 8, JSON.stringify(before));
+  await evaluate("window.channel.update(0)");
+  assert.deepEqual(await focusedBounds(), before, "O painel mantém a rolagem se o cartão e o anel ainda couberem");
+  await shot("foco-antes-de-chegar-lives-860");
+  await evaluate("window.channel.update(3)");
+  const after = await focusedBounds();
+  assert.ok(after.key === discovery && after.keyboard && after.top >= 0 && after.bottom >= 0 && after.bottom <= 1 &&
+    after.scroll > before.scroll, JSON.stringify(after));
+  await shot("foco-apos-chegar-lives-860");
+
+  await evaluate(`window.channelTiles = [...document.querySelectorAll(".channel-live-card")];
+    document.querySelector(".channel-main").scrollTop = 0`);
+  await click("account-settings");
+  assert.equal(await evaluate("document.querySelector('.server-view').dataset.page"), "settings");
+  await evaluate(`[...document.querySelectorAll(".settings-nav button")].find(node => node.textContent === "Aparência").click();
+    [...document.querySelectorAll('[aria-label="Tema da interface"] button')].find(node => node.textContent === "Papel").click()`);
+  await click("back-channel");
+  assert.deepEqual(await evaluate(`(() => {
+    const tiles = [...document.querySelectorAll(".channel-live-card")];
+    const palette = document.documentElement;
+    return { theme: palette.dataset.theme, saved: localStorage.getItem("ms.theme"), sameNodes: tiles.every((tile, i) => tile === window.channelTiles[i]),
+      neutral: tiles.length === 5 && tiles.every(tile => !tile.dataset.theme && getComputedStyle(tile).backgroundColor === "rgb(240, 240, 238)"),
+      media: [...document.querySelectorAll(".qa-media")].map(node => node.dataset.theme) };
+  })()`), { theme: "light", saved: "light", sameNodes: true, neutral: true, media: ["dark", "dark"] });
+  await shot("papel-depois-da-conta-860");
+
   await evaluate("document.documentElement.dataset.theme = 'dark'; document.getElementById('app-browser-qa').disabled = true; document.getElementById('web-browser-qa').disabled = false");
   await mount(false);
   await evaluate("window.channel.update(3, false, true)");
@@ -188,6 +231,8 @@ export async function checkChannel({ evaluate, send, viewport, output }) {
     "Canal: vazio, primeiro uso, destaque estável de uma a três lives, outros servidores e presença sem duplicatas",
     "Canal: F6, setas, Enter, Abrir ao lado, reconexão e recuperação do foco",
     "Canal: convite copiado e foco/rolagem preservados após atualização",
+    "Canal: a chegada de três lives ajusta apenas o necessário para o foco no cartão de outro servidor",
+    "Canal: trocar para Papel pela Conta atualiza as cinco superfícies neutras montadas e mantém a paleta de mídia",
     "Canal: grade em até 4 px das referências, três temas em 860 × 560 e viewer web",
   ] };
 }

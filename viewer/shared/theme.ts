@@ -13,7 +13,8 @@ export function videoTheme(): Theme {
 
 function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme;
-  for (const surface of document.querySelectorAll<HTMLElement>('.stage, .tile')) surface.dataset.theme = videoTheme();
+  const mediaTheme = videoTheme();
+  for (const surface of document.querySelectorAll<HTMLElement>('.stage, .tile:not(.channel-live-card)')) surface.dataset.theme = mediaTheme;
 }
 
 export function setTheme(theme: Theme): void {

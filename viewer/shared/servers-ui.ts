@@ -195,12 +195,12 @@ export function createServers(client: MadClient, options: ServerOptions) {
   window.addEventListener("scroll", queueMenuLayout, true);
   const liveTimes = new Map<HTMLElement, number>();
   const watchButtons = new Map<HTMLButtonElement, FriendView>();
+  let featuredWatchLabel: HTMLElement | null = null;
   let alongsideButton: HTMLButtonElement | null = null;
   function refreshWatchActions(): void {
     for (const [watch, stream] of watchButtons) {
       const label = options.watchLabel?.(stream.username) ?? "Assistir";
-      const text = watch.querySelector<HTMLElement>(".channel-watch-label");
-      if (text) text.textContent = label;
+      if (featuredWatchLabel?.parentElement === watch) featuredWatchLabel.textContent = label;
       watch.title = `${label}: ${stream.displayName}`;
       watch.setAttribute("aria-label", watch.title);
     }
@@ -667,6 +667,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
     content.replaceChildren();
     liveTimes.clear();
     watchButtons.clear();
+    featuredWatchLabel = null;
     alongsideButton = null;
     let memberToggle: HTMLButtonElement | null = null;
     if (snapshot && !snapshot.servers) {
@@ -694,7 +695,8 @@ export function createServers(client: MadClient, options: ServerOptions) {
       if (featured) {
         const watch = button("Assistir", "", "watch-" + featured.id, () => options.onWatch(featured));
         watch.classList.add("primary");
-        watch.replaceChildren(svg(icon("play", "sm")), el("span", { class: "channel-watch-label" }, "Assistir"));
+        featuredWatchLabel = el("span", {}, "Assistir");
+        watch.replaceChildren(svg(icon("play", "sm")), featuredWatchLabel);
         watchButtons.set(watch, featured);
         if (options.watchCount) {
           alongsideButton = button("", "Abrir ao lado: " + featured.displayName, "alongside-" + featured.id, () => {
@@ -712,8 +714,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
           const pick = button("", "", "watch-" + stream.id, () => options.onWatch(stream));
           pick.className = "channel-live-card channel-live-pick tile";
           pick.append(el("span", { class: "tl" }, liveBadge()), viewerCount(stream),
-            el("div", { class: "info" }, streamAvatar(stream), streamName(stream), svg(icon("play", "sm")),
-              el("span", { class: "channel-watch-label", hidden: true }, "Assistir")));
+            el("div", { class: "info" }, streamAvatar(stream), streamName(stream), svg(icon("play", "sm"))));
           watchButtons.set(pick, stream);
           more.append(pick);
         }
@@ -909,12 +910,27 @@ export function createServers(client: MadClient, options: ServerOptions) {
     content.setAttribute("aria-busy", String(busy || loadingDirectory));
     let focusRestored = false;
     if (focusKey && (!busy || focusKey === "channel-filter")) for (const node of root.querySelectorAll<HTMLElement>("[data-focuskey]")) if (node.dataset.focuskey === focusKey && !node.closest("[hidden]") && !node.matches(":disabled")) {
-      node.focus({ preventScroll: true });
+      focusDirectoryControl(node);
       focusRestored = true;
       if (node instanceof HTMLInputElement && selection) node.setSelectionRange(...selection);
       break;
     }
     if (focusKey && !focusRestored && !busy) restoreFocus(focusKey);
+  }
+
+  function focusDirectoryControl(node: HTMLElement): void {
+    node.focus({ preventScroll: true });
+    const panel = node.closest<HTMLElement>(".channel-main[data-channel]");
+    if (!panel) return;
+    const outline = getComputedStyle(node);
+    const outset = outline.outlineStyle === "none" ? 0
+      : Math.max(0, parseFloat(outline.outlineWidth) + parseFloat(outline.outlineOffset));
+    const panelTop = panel.getBoundingClientRect().top + panel.clientTop;
+    const card = node.getBoundingClientRect();
+    const top = card.top - outset - panelTop;
+    const bottom = card.bottom + outset - panelTop - panel.clientHeight;
+    if (top < 0) panel.scrollTop += Math.floor(top);
+    else if (bottom > 0) panel.scrollTop += Math.ceil(bottom);
   }
 
   function restoreFocus(key: string): void {
@@ -923,7 +939,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
     const target = candidates.find(node => node.dataset.focuskey === key && available(node))
       ?? candidates.find(node => node.matches('.channel-pick[aria-current="true"]') && available(node))
       ?? candidates.find(node => node.matches("summary") && available(node));
-    target?.focus({ preventScroll: true });
+    if (target) focusDirectoryControl(target);
   }
 
   function applyPage(): void {
