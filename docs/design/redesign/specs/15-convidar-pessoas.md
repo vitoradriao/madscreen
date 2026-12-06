@@ -12,7 +12,7 @@
 
 ## Estados
 - Gerando: link em esqueleto.
-- Revogado: a linha some com toast "Convite revogado · Desfazer".
+- Revogado: a linha some com toast "Convite revogado" com o botão Desfazer.
 - Erro ao gerar: frase + Tentar de novo.
 
 ## Teclado

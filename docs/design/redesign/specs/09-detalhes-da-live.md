@@ -6,7 +6,7 @@
 
 ## Estrutura
 - Painel glass de 352 px à direita, sobre o vídeo, aberto pelo botão i da pílula (fica ligado).
-- Resumo com ponto `online` e frase. IMAGEM: resolução, quadros, recebendo, atraso, perdidos (valores em mono). SOM: estado e fonte. SE ALGO DER ERRADO: duas dicas curtas.
+- Resumo com ponto `online` e frase. Imagem: resolução, quadros, recebendo, atraso, perdidos (valores em Geist tabular). Som: estado e fonte. Se algo der errado: duas dicas curtas.
 - Copiar diagnóstico (principal) e o que ele copia.
 
 ## Estados

@@ -35,8 +35,8 @@ export async function checkShareResolution(check: (condition: unknown, name: str
         await flush();
         document.querySelector<HTMLButtonElement>(".pk-card")!.click();
         await flush();
-        check(starts.length === 0, "Escolher fonte permite conferir qualidade antes de iniciar");
-        [...view.root.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Compartilhar")!.click();
+        check(starts.length === 0, "Marcar a fonte permite conferir qualidade antes de iniciar");
+        document.querySelector<HTMLButtonElement>(".pk-go")!.click();
         await flush();
         const selected = view.root.querySelector<HTMLButtonElement>('.res-option[aria-checked="true"]');
         check(starts.length === 1 && starts[0].height === scenario.expected && (scenario.expected !== 0 || selected?.textContent?.includes("Nativa")), scenario.label);

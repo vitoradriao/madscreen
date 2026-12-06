@@ -19,9 +19,17 @@ implementa, vale esta pasta; o que ainda não foi implementado continua como est
 | `telas/NN-*.png` | As 25 telas em 1440 × 900. |
 | `fundamentos/F1..F3-*.png` | Cor nos três temas; tipo, espaço, raio, movimento, foco e vidro; componentes com todos os estados. |
 | `specs/NN-*.md` | Especificação por tela: estrutura, estados, teclado, texto, **Windows e Linux** e critério de aceite visual. |
-| `tokens.json` | Fonte dos valores (v3). Os nomes da v2 continuam, com valores novos; os novos estão em `meta.names`. |
+| `tokens.json` | Fonte dos valores (v3.1). Os nomes da v2 continuam, com valores novos; os novos estão em `meta.names`. |
 | `tokens.css` | Gerado por `python3 gerar-tokens-css.py`. Não edite à mão. Inclui `@font-face`, temas, `.glass` com fallback e movimento reduzido. |
 | `imagens/` | Imagens de exemplo usadas nas telas (ver Créditos). Não vão para o app. |
+
+## Refino v3.1 (05/12/2026)
+
+Auditoria Hallmark do app 0.1.33 e das telas: escala de texto de 6 passos, rótulos em frase sem
+caixa-alta, mono só em tecla e código, espaço na grade de 4, um raio por nível, os oito estados dos
+controles (desabilitado sem opacidade) e movimento de hover e imagem. Telas, fundamentos e tokens
+desta pasta já estão na v3.1. Detalhes, achados e exceções em
+[`../refino-hallmark/README.md`](../refino-hallmark/README.md).
 
 ## Mapa de navegação
 
@@ -54,7 +62,7 @@ flowchart LR
 1. O conteúdo é o fundo: a imagem da live, ou uma versão desfocada dela, ocupa a tela.
 2. Uma cor para a ação (`accent`, branco no Cinema) e uma de estado (`live`, só ao vivo). Erro é palavra, ícone e borda de 2 px, nunca vermelho.
 3. Neutros em degraus (`bg-rail` → `surface-4`) e bordas finas. Sombra só no que flutua.
-4. Números que mudam em Geist Mono.
+4. Números que mudam em Geist com `tabular-nums`; Geist Mono só em tecla, código e chave (v3.1).
 5. A miniatura 16:9 é a unidade: selo em cima à esquerda, espectadores em cima à direita, quem transmite embaixo.
 6. Presença é forma + texto: anel vermelho = ao vivo, ponto verde = online, vazado = offline.
 7. Controles em pílula de vidro sobre o vídeo; somem após 2,5 s sem mouse e ficam com foco de teclado.

@@ -5,7 +5,7 @@
 **Objetivo:** Levar a primeira pessoa a chamar os amigos.
 
 ## Estrutura
-- Servidor novo: eyebrow PRIMEIRO USO, título "Chame seus amigos para cá", frase, Convidar amigos (principal), Compartilhar tela e Trocar o nome; três passos com o atual marcado; três molduras tracejadas onde as lives vão aparecer.
+- Servidor novo: rótulo "Primeiro uso" em frase, título "Chame seus amigos para cá", frase, Convidar amigos (principal), Compartilhar tela e Trocar o nome; três passos com o atual marcado; três molduras tracejadas onde as lives vão aparecer.
 - Variante sem servidor (cartão à direita): campo de convite e Entrar com convite / Criar um servidor.
 
 ## Estados

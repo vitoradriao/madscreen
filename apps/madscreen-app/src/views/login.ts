@@ -1,7 +1,10 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { clearPkce } from "@shared/client";
 import { createLogin, createRecoveryNotice } from "@shared/ui";
 import { el } from "../dom";
 import { client, openExternal } from "../session";
+
+export const recoveryFile = isTauri() ? { save: (key: string) => invoke<boolean>("save_recovery_key", { key }) } : {};
 
 /** Tela Entrar: Discord/Google abrem o navegador; o app recebe a sessão por polling seguro. */
 export function createLoginScreen(onDone: () => void, signal?: AbortSignal): HTMLElement {
@@ -15,7 +18,7 @@ export function createLoginScreen(onDone: () => void, signal?: AbortSignal): HTM
     if (recoveryKey) {
       title.textContent = "Conta criada";
       lead.textContent = "Guarde a sua chave de recuperação para entrar novamente. Depois, abra Amigos para começar.";
-      holder.replaceChildren(createRecoveryNotice(recoveryKey, onDone));
+      holder.replaceChildren(createRecoveryNotice(recoveryKey, onDone, recoveryFile));
     } else onDone();
   };
   holder.append(createLogin(client, { openUrl: (url) => openExternal(url), onLoggedIn: afterLogin,

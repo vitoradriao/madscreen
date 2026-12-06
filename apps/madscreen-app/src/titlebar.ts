@@ -25,7 +25,7 @@ function glyph(kind: "min" | "max" | "restore" | "close"): SVGSVGElement {
 }
 
 /** Barra de título própria: a janela nativa fica sem moldura e tudo se conecta à interface. */
-export function installTitlebar(): void {
+export function installTitlebar(beforeMinimize?: () => Promise<boolean>): void {
   const host = document.querySelector<HTMLElement>("#titlebar");
   if (!host || !isTauri()) {
     host?.remove();
@@ -53,7 +53,9 @@ export function installTitlebar(): void {
   controls.className = "titlebar-controls";
   const maxButton = button("", "Maximizar", glyph("max"), () => win.toggleMaximize());
   controls.append(
-    button("", "Minimizar", glyph("min"), () => win.minimize()),
+    button("", "Minimizar", glyph("min"), async () => {
+      if (!beforeMinimize || await beforeMinimize()) await win.minimize();
+    }),
     maxButton,
     button("close", "Fechar", glyph("close"), () => win.close()),
   );

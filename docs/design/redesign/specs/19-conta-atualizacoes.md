@@ -5,7 +5,7 @@
 **Objetivo:** Atualizar sem derrubar a live.
 
 ## Estrutura
-- Cartão da versão nova: instalado, Ver novidades, barra de download em mono, aviso quando ao vivo (tom `live-soft`), Instalar quando eu encerrar a live (principal) e Atualizar e reiniciar agora.
+- Cartão da versão nova: instalado, Ver novidades, barra de download (avança com `transform`, nunca largura) e porcentagem em Geist tabular, aviso quando ao vivo (tom `live-soft`), Instalar quando eu encerrar a live (principal) e Atualizar e reiniciar agora.
 - Como atualizar: Procurar atualizações e Baixar sozinho.
 - Aviso de atualização no canto (fora da Conta): título, frase, Depois e Atualizar e reiniciar.
 

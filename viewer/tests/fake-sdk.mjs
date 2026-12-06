@@ -33,5 +33,9 @@ export function publication(kind, name = kind === "video" ? "screen" : "audio") 
 }
 
 export function track(kind, id = kind) {
-  return { kind, receiver: {}, mediaStreamTrack: { kind, id }, setPlayoutDelay(value) { this.delay = value; }, async getRTCStatsReport() { return new Map([["video", { type: "inbound-rtp", kind: "video", framesDecoded: 60, bytesReceived: 1000 }]]); } };
+  return { kind, receiver: {}, mediaStreamTrack: { kind, id }, setPlayoutDelay(value) { this.delay = value; }, async getRTCStatsReport() {
+    // Um teste pode trocar os contadores por globalThis.qaVideoStats para simular imagem chegando.
+    const video = globalThis.qaVideoStats?.() ?? { framesDecoded: 60, bytesReceived: 1000 };
+    return new Map([["video", { type: "inbound-rtp", kind: "video", ...video }]]);
+  } };
 }

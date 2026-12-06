@@ -11,8 +11,46 @@ export function videoTheme(): Theme {
   return currentTheme() === 'light' ? 'dark' : currentTheme();
 }
 
+export interface Appearance {
+  glass: boolean;
+  motion: "system" | "reduce" | "allow";
+  text: number;
+}
+
+const defaultAppearance: Appearance = { glass: true, motion: "system", text: 100 };
+const appearanceKey = "ms.appearance";
+
+export function getAppearance(): Appearance {
+  try {
+    const saved = JSON.parse(localStorage.getItem(appearanceKey) ?? "null") as Partial<Appearance> | null;
+    if (saved) return {
+      glass: saved.glass !== false,
+      motion: saved.motion === "reduce" || saved.motion === "allow" ? saved.motion : "system",
+      text: typeof saved.text === "number" && saved.text >= 90 && saved.text <= 130 ? saved.text : 100,
+    };
+  } catch { /* Preferência ausente ou inválida. */ }
+  return defaultAppearance;
+}
+
+function applyAppearance(value: Appearance, root = document.documentElement): void {
+  root.dataset.glass = value.glass && root.dataset.theme !== "contrast" ? "default" : "solid";
+  root.dataset.motion = value.motion;
+  root.style.setProperty("font-size", `${value.text}%`);
+}
+
+export function setAppearance(value: Appearance): void {
+  localStorage.setItem(appearanceKey, JSON.stringify(value));
+  applyAppearance(value);
+}
+
+export function applyVideoAppearance(root: HTMLElement): void {
+  root.dataset.theme = videoTheme();
+  applyAppearance(getAppearance(), root);
+}
+
 function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme;
+  applyAppearance(getAppearance());
   const mediaTheme = videoTheme();
   for (const surface of document.querySelectorAll<HTMLElement>('.stage, .tile:not(.channel-live-card)')) surface.dataset.theme = mediaTheme;
 }

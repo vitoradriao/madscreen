@@ -7,5 +7,10 @@ export default defineConfig({
   clearScreen: false,
   resolve: { alias: { "@shared": fileURLToPath(new URL("../../viewer/shared", import.meta.url)) } },
   server: { port: 1420, strictPort: true, host: "127.0.0.1", fs: { allow: ["../.."] } },
-  build: { target: "es2022", outDir: "dist", emptyOutDir: true },
+  build: { target: "es2022", outDir: "dist", emptyOutDir: true,
+    rollupOptions: { input: {
+      app: fileURLToPath(new URL("index.html", import.meta.url)),
+      tray: fileURLToPath(new URL("tray.html", import.meta.url)),
+    } },
+  },
 });

@@ -7,10 +7,10 @@
 ## Estrutura
 - Barra superior: voltar, "Assistindo 2 de 2", segmentado Lado a lado / Destaque.
 - Duas lives lado a lado (gap 8), a selecionada com contorno `border-on-image`. Embaixo de cada uma: avatar, nome, título, chip de som ("Som 70 %" em accent na que soa mais), expandir e fechar.
-- Pílula com Mistura do som (aberta). Popover: "Mistura do som" com valores 70 · 30 em mono, controle deslizante entre os dois avatares com marca no meio, atalhos Só Bruno / Meio a meio / Só Carol e a dica de teclado.
+- Pílula com Mistura do som (aberta). Popover: "Mistura do som" com "Bruno 70  30 Carol" (valores em Geist tabular, sem ponto médio), controle deslizante entre os dois avatares com marca no meio, atalhos Só Bruno / Meio a meio / Só Carol e a dica de teclado.
 
 ## Estados
-- Padrão: 100 · 0 (só a live selecionada), que equivale ao "Som desta live".
+- Padrão: 100 e 0 (só a live selecionada), que equivale ao "Som desta live".
 - Só uma: o chip da outra mostra "Ouvir esta".
 - Terceira live: diálogo de limite (ver 22).
 

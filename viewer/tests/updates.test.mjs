@@ -43,6 +43,46 @@ function fakeUpdate(version, log) {
 
 async function flush() { for (let i = 0; i < 10; i++) await Promise.resolve(); }
 
+// Agenda para o fim e espera novamente se outra transmissão começar durante o download.
+{
+  const log = [];
+  const update = fakeUpdate("0.1.7", log);
+  let finishDownload;
+  const download = update.download.bind(update);
+  update.download = async callback => {
+    await new Promise(resolve => { finishDownload = resolve; });
+    await download(callback);
+  };
+  const ctl = createUpdateController({ check: async () => update, prepareInstall: async () => { log.push("prepare"); } }, fakeTimers());
+  await ctl.check();
+  ctl.setLive(true);
+  ctl.scheduleInstall();
+  assert.equal(ctl.status.kind, "scheduled");
+  assert.deepEqual(log, []);
+  ctl.setLive(false);
+  ctl.setLive(true);
+  finishDownload();
+  await flush();
+  assert.equal(ctl.status.kind, "scheduled");
+  assert.deepEqual(log, ["download 0.1.7"]);
+  ctl.setLive(false);
+  await flush();
+  assert.deepEqual(log, ["download 0.1.7", "prepare", "install 0.1.7 restart=true"]);
+  ctl.dispose();
+}
+
+{
+  const ctl = createUpdateController({
+    packageType: async () => "deb",
+    check: async () => { assert.fail("Pacote gerenciado não usa o atualizador do app"); },
+    prepareInstall: async () => { assert.fail("Pacote gerenciado não instala pelo app"); },
+  }, fakeTimers());
+  await ctl.check();
+  await ctl.install();
+  assert.deepEqual(ctl.status, { kind: "system-package", packageType: "deb" });
+  ctl.dispose();
+}
+
 // 1. Primeira consulta após o atraso inicial e depois a cada hora.
 {
   const timers = fakeTimers();

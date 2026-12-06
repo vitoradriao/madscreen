@@ -78,8 +78,7 @@ export function createSfuAdminPanel(client: Pick<MadClient, "request">) {
         root.hidden = true;
         clearInterval(timer); timer = undefined;
       } else {
-        root.hidden = false;
-        alerts.replaceChildren(banner("error", "Não foi possível consultar o serviço de transmissão. Tente novamente."));
+        if (!root.hidden) alerts.replaceChildren(banner("error", "Não foi possível consultar o serviço de transmissão. Tente novamente."));
       }
     } finally {
       if (sequence === current) loading = mode.disabled = refresh.disabled = false;

@@ -67,8 +67,14 @@ Tauri (WebView2 + Rust)  ──stdin JSON──►  madscreen-encode-test --ipc 
   A prévia é opcional, fecha ao trocar de aba ou parar a transmissão e não assina áudio. Assistir à
   própria live em qualquer painel também fica sempre mudo, com aviso e controles de som desabilitados;
   o Worker impede a assinatura do próprio áudio, inclusive para clientes antigos.
+- **Compartilhar tela** abre um painel sobre o canal: janelas e telas inteiras à esquerda; prévia,
+  som, qualidade, quadros, canal e **Ir ao vivo** à direita. Marcar uma fonte não transmite; sem
+  fonte marcada, **Ir ao vivo** fica inativo. O teste de conexão mostra só o que o app já mede.
+- Durante a live, a página **Sua live** traz a prévia opcional, **Som**, **Pausar imagem**,
+  **Trocar fonte** e **Encerrar live**, mais a saúde (quadros e envio). **Encerrar live** espera 5 s
+  num aviso com **Desfazer** antes de parar.
 - Durante a live, escolha resolução/FPS e use **Aplicar qualidade**, ou use
-  **Trocar janela ou tela** para selecionar outra fonte e seu áudio. O canal é
+  **Trocar fonte** para selecionar outra fonte e seu áudio. O canal é
   preservado; cancelar o seletor mantém a live atual. Aplicar a mudança reinicia
   a publicação e pode causar uma breve reconexão. Se a nova captura falhar, o
   supervisor tenta restaurar a anterior uma vez. Parar, sair e instalar invalidam

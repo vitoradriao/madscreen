@@ -7,7 +7,7 @@
 ## Estrutura
 - A partir de 9 canais aparece "Filtrar canais" (Ctrl+K) acima da lista.
 - A lista rola dentro da barra lateral; Sua live e a conta ficam presas embaixo; esmaecer de 40 px no fim da área de rolagem.
-- Contagem total ao lado de CANAIS. Canais com live mostram "● N ao vivo"; canal com novidade fica em peso 600.
+- Contagem total ao lado de "Canais". Canais com live mostram "N ao vivo" em `live-text`, sem ponto; canal com novidade fica em peso 600.
 - Conteúdo carregando: esqueleto parado com a forma real (destaque, laterais, linha de miniaturas).
 
 ## Estados

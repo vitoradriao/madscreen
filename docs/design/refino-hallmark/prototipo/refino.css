@@ -1,0 +1,124 @@
+/* Hallmark · checked: 2026-12-05 · genre: atmospheric (inferred) · shape: app screen
+ * floor: protótipo do refino v3.1 sobre a interface já implementada · redesign: polish
+ * built: the project · tokens: docs/design/redesign/tokens.json v3.1 */
+
+/* PROTÓTIPO DE DESIGN, não é código do produto.
+   Carregado por último sobre tokens.css + styles.css + redesign.css só para gerar as capturas "depois".
+   A esteira implementa cada regra no arquivo dono, seguindo as issues do refino. */
+
+/* 1. Tokens v3.1 ----------------------------------------------------------- */
+:root {
+  /* Escala tipográfica fixa, razão 1,2 sobre 14 px: 12 · 14 · 17 · 20 · 24 · 29 (antes: 11 tamanhos). */
+  --fs-12: 0.75rem; --fs-14: 0.875rem; --fs-17: 1.0625rem; --fs-20: 1.25rem; --fs-24: 1.5rem; --fs-29: 1.8125rem;
+  --fs-badge: var(--fs-12); --fs-eyebrow: var(--fs-12); --fs-small: var(--fs-12); --fs-data: var(--fs-12);
+  --fs-label: var(--fs-14); --fs-activity: var(--fs-12); --fs-body: var(--fs-14); --fs-name: var(--fs-14);
+  --fs-h2: var(--fs-17); --fs-metric: var(--fs-20); --fs-h1: var(--fs-20); --fs-title: var(--fs-24); --fs-display: var(--fs-29);
+  --fs-2xs: var(--fs-12); --fs-xs: var(--fs-12); --fs-sm: var(--fs-14); --fs-md: var(--fs-14); --fs-lg: var(--fs-17);
+  --fs-xl: var(--fs-17); --fs-2xl: var(--fs-24); --fs-stat: var(--fs-20);
+  --fw-head: 650; --fw-label: 600; --fw-eyebrow: 600; --fw-badge: 650; --ls-eyebrow: 0;
+  /* Espaço só na grade de 4 px: os meios-passos 6/10/14/18 saem. */
+  --sp-1h: 8px; --sp-2h: 8px; --sp-3h: 12px; --sp-4h: 16px;
+  /* Um raio por nível: 6 (marcas, teclas), 10 (campos e itens), 14 (blocos e miniaturas), 20 (diálogos). Pílula só em botão. */
+  --r-xs: 6px; --r-sm: 6px; --r-md: 10px; --r-lg: 14px; --r-xl: 14px; --r-2xl: 20px;
+  /* Movimento: hover entra 150 ms e sai 120 ms; toque 90 ms; imagem 600/400 ms. */
+  --dur-hover-in: 150ms; --dur-hover-out: 120ms; --dur-press: 90ms; --dur-image-in: 600ms; --dur-image-out: 400ms;
+  /* Desabilitado em três canais (preenchimento, tinta, cursor) em vez de opacidade. */
+  --disabled-fill: var(--surface-2); --disabled-ink: var(--text-3); --disabled-border: var(--border);
+}
+
+/* 2. Rótulos: corpo, um passo menor, em frase, sem espaçamento extra --------- */
+.side-label, .eyebrow, .slot-label, .state, .playing, .or, .role, .badge, .badge.live, .pk-group-title,
+.members .eyebrow, .settings-nav .eyebrow {
+  text-transform: none !important; letter-spacing: 0 !important; font-size: var(--fs-12) !important; font-weight: 600 !important;
+}
+.badge.live, .channel-live-card .badge { height: 22px; padding-inline: 8px; border-radius: var(--r-xs); }
+.badge.live::before, .channel-live-card .badge::before { content: none !important; display: none !important; }
+.channel-live-count.count::before { content: none !important; }
+.channel-live-count.count { color: var(--live-text); font-weight: 600; }
+.role { height: 20px; padding-inline: 6px; border-radius: var(--r-xs); }
+/* Iniciais do avatar seguem em maiúsculas: são as letras do nome, não rótulo. */
+
+/* 3. Mono só onde ele é o material: teclas, código do convite e chave. Números em Geist tabular. */
+.channel-live-age, .dock-age, .stage .volume-value, .res-dimensions, .stage .hud, .help .stats b,
+.pk-side .segmented button, .pk-side .res-option, .watch-mix-values .mono, .share-live-top *, .share-metric *, .share-value,
+.player-top .pill, .player-top .mono, .channel-live-stats *, .watch-meta, .stage .mono, .channel-live-count,
+.mono:not(.recovery-key, .keybox, input, .btn, code), .pk-size {
+  font-family: var(--font-sans) !important; font-variant-numeric: tabular-nums; letter-spacing: 0;
+}
+
+/* 4. Pílula só em controle; caixas e mídia usam o raio do bloco. */
+.channel-live-card .pill, .server-live-dot, .rail-account, .channel-online > *, .member-chip, .channel-online .btn {
+  border-radius: var(--r-md);
+}
+.btn, .channel-featured .info > .btn, .share-dock > .btn.primary, .invite-entry .btn { border-radius: var(--r-pill); }
+
+/* 5. Sem caixa dentro de caixa: seções de Conta e a doca de compartilhar perdem a moldura. */
+.settings-sections > .card {
+  padding: var(--sp-6) 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent;
+}
+.settings-sections > .card:first-child { border-top: 0; padding-top: 0; }
+.settings-sections .card .card, .settings-sections .card.stack .card.stack {
+  padding: var(--sp-4) 0 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent;
+}
+.share-dock { border: 0; border-top: 1px solid var(--border); border-radius: 0; margin: 0; padding: var(--sp-4) var(--sp-4) var(--sp-3); background: transparent; }
+.share-dock.on .dock-dot { animation: none; box-shadow: none; }
+.dock-controls { gap: var(--sp-2); }
+
+/* 6. Uma ação por tela: o cartão de convite sai da fileira de lives quando há live; continua no vazio e no primeiro uso. */
+.channel-main:has(.channel-featured) .channel-invite-card { display: none; }
+
+/* 7. Miniatura sem prévia: nunca um retângulo vazio. Superfície com o título grande e a pessoa. */
+.channel-live-card.tile:not(:has(img, video, canvas)) {
+  background:
+    linear-gradient(180deg, transparent 40%, var(--surface-1) 100%),
+    var(--surface-3);
+}
+
+/* 8. Estados dos controles ------------------------------------------------ */
+.btn, .channel-live-pick, .channel-discovery-card, .res-option, .segmented button, .pk-card, .menu-item {
+  transition: background-color var(--dur-hover-out) var(--ease-out), border-color var(--dur-hover-out) var(--ease-out),
+    color var(--dur-hover-out) var(--ease-out), transform var(--dur-press) var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover, .res-option:hover, .segmented button:hover, .menu-item:hover { transition-duration: var(--dur-hover-in); }
+}
+.btn:active:not(:disabled, [aria-disabled="true"]) { transform: translateY(1px) scale(0.985); }
+.btn:active:not(:disabled, [aria-disabled="true"]):not(.primary) { background: var(--control-pressed); }
+.btn.primary:active:not(:disabled) { background: var(--accent-pressed); border-color: var(--accent-pressed); }
+.btn:disabled, .btn[aria-disabled="true"], .res-option:disabled, .segmented button:disabled, .pk-card:disabled, .pk-go:disabled,
+.menu-item:disabled, .settings-switch:disabled, .dock-control:disabled, .context-actions .menu-item:disabled, .option:disabled {
+  opacity: 1 !important; background: var(--disabled-fill) !important; color: var(--disabled-ink) !important;
+  border-color: var(--disabled-border) !important; cursor: not-allowed !important; box-shadow: none !important;
+}
+.pk-side .res-option:disabled { text-decoration: line-through; text-decoration-thickness: 1px; }
+.input { outline: 2px solid transparent; outline-offset: -3px; }
+.input:focus, .input:focus-visible { border-color: var(--border-strong) !important; outline-color: var(--focus); }
+.input[aria-invalid="true"] { border-width: 1px !important; border-color: var(--danger, var(--live-text)) !important; }
+
+/* 9. Miniaturas com link: a imagem aproxima 2% dentro da moldura; a moldura não cresce. */
+.channel-live-card.tile { overflow: hidden; }
+.channel-live-card.tile > img, .channel-live-card.tile > .refino-preview {
+  transition: transform var(--dur-image-out) var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .channel-live-pick:hover .tile > :is(img, .refino-preview), .channel-featured:hover > :is(img, .refino-preview),
+  .channel-discovery-card:hover .tile > :is(img, .refino-preview) { transform: scale(1.02); transition-duration: var(--dur-image-in); }
+}
+
+/* 10. Assistir: um só "voltar" e os números técnicos dentro de Detalhes. */
+.content.watching .channel-topbar [data-focuskey="back"], .watch-layout ~ .watch-stats, .watch-panel > .watch-stats-line { display: none; }
+
+/* 11. Separadores de metadados (o protótipo troca " · " por este espaço; o produto escreve cada fato em seu elemento). */
+.refino-sep { display: inline-block; width: var(--sp-3); }
+.refino-break { display: block; font-weight: 400; color: var(--text-2); }
+
+/* 12. Títulos: uma cor, um peso, quebra equilibrada. */
+h1, h2, h3, .view-head h1, .pk-head h2 { font-weight: var(--fw-head); text-wrap: balance; }
+
+/* 13. Largura e rolagem lateral (Floor 4). */
+html, body { overflow-x: clip; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0ms !important; animation: none !important; }
+  .btn:active { transform: none !important; }
+}

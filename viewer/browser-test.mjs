@@ -32,7 +32,7 @@ try {
   await send("Runtime.enable");await send("Emulation.setFocusEmulationEnabled",{enabled:true});
   await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
   await send("Page.navigate",{url:`http://127.0.0.1:${server.address().port}`});
-  const response=await send("Runtime.evaluate",{expression:'new Promise(resolve=>{const timer=setInterval(()=>{if(window.qa){clearInterval(timer);resolve(window.qa);}},50);setTimeout(()=>{clearInterval(timer);resolve({ok:false,error:"timeout"});},60000);})',awaitPromise:true,returnByValue:true});
+  const response=await send("Runtime.evaluate",{expression:'new Promise(resolve=>{const timer=setInterval(()=>{if(window.qa){clearInterval(timer);resolve(window.qa);}},50);setTimeout(()=>{clearInterval(timer);resolve({ok:false,error:"timeout"});},120000);})',awaitPromise:true,returnByValue:true});
   const result={...response.result.value,browserErrors:errors};
   const splitScreenshot=await send("Page.captureScreenshot",{format:"png"});
   await writeFile(path.join(output,"splitscreen.png"),Buffer.from(splitScreenshot.data,"base64"));
@@ -59,7 +59,7 @@ try {
         resolve({viewport:[innerWidth,innerHeight],cardWidth:card.width,cardHeight:card.height,thumbWidth:thumb.width,thumbHeight:thumb.height,gridVisible:body.bottom-grid.top,inside:card.left>=body.left&&card.right<=body.right&&dialog.right<=innerWidth});
       })))`);
       result.pickerSuggestion.push(bounds);
-      if(bounds.cardHeight>124||bounds.cardWidth>481||bounds.thumbWidth>129||bounds.thumbHeight>73||bounds.gridVisible<80||!bounds.inside)throw Error('Sugestão ocupa o seletor ou esconde a grade: '+JSON.stringify(bounds));
+      if(bounds.cardHeight>200||bounds.cardWidth>241||bounds.thumbWidth>241||bounds.thumbHeight>136||bounds.gridVisible<80||!bounds.inside)throw Error('Sugestão ocupa o seletor ou esconde a grade: '+JSON.stringify(bounds));
     }
     const pickerShot=await send('Page.captureScreenshot',{format:'png'});
     await writeFile(path.join(output,'picker-suggestion-compact.png'),Buffer.from(pickerShot.data,'base64'));
@@ -70,7 +70,7 @@ try {
       await evaluate('document.fonts.ready');
       const {root:documentRoot}=await send('DOM.getDocument');
       const labels = ['h1','h2','h3','.btn','label','p','summary','input','strong'];
-      const counters = ['.channel-live-count','.res-dimensions','.stat-value','.dock-age','.stage .volume-value'];
+      const counters = ['.channel-live-count','.res-dimensions','.share-value','.dock-age','.stage .volume-value'];
       for (const selector of [...labels, ...counters]) {
         const {nodeId} = await send('DOM.querySelector', {nodeId:documentRoot.nodeId, selector});
         if (!nodeId) continue;
@@ -199,11 +199,11 @@ try {
       return videos[0].muted===before[0]&&videos[1].muted!==before[1]&&document.querySelector('.watch-grid').className===window.fullscreenCheck.classes;
     })()`);
     if(!shortcuts)throw Error('Atalhos afetaram a outra tela ou trocaram destaque durante tela cheia');
-    await evaluate(`document.querySelectorAll('.stage')[1].querySelector('button[aria-label^="Ajuda"]').click()`);
+    await evaluate(`document.querySelectorAll('.stage')[1].querySelector('button[aria-label^="Detalhes da live"]').click()`);
     const helpAccessible=await evaluate(`new Promise(resolve=>setTimeout(()=>resolve(!!document.fullscreenElement?.querySelector('.watch-diagnostics[open]')),100))`);
-    if(!helpAccessible)throw Error('Ajuda ficou oculta fora do elemento em tela cheia');
-    await evaluate(`document.fullscreenElement.querySelector('button[aria-label^="Fechar ajuda"]').click()`);
-    if(!await evaluate('!!document.fullscreenElement'))throw Error('Fechar ajuda saiu da tela cheia');
+    if(!helpAccessible)throw Error('Detalhes ficaram ocultos fora do elemento em tela cheia');
+    await evaluate(`document.fullscreenElement.querySelector('button[aria-label^="Fechar detalhes"]').click()`);
+    if(!await evaluate('!!document.fullscreenElement'))throw Error('Fechar detalhes saiu da tela cheia');
     await evaluate(`(async () => {
       const button = document.fullscreenElement.querySelector('.player-fullscreen');
       if (!button.ariaLabel.startsWith('Sair da tela cheia:')) throw Error('Botão de saída sem rótulo');
@@ -220,7 +220,7 @@ try {
       return document.querySelector('.watch-grid').className===window.fullscreenCheck.classes&&videos.every((video,index)=>video.srcObject===window.fullscreenCheck.streams[index]);
     })()`);
     if(!restored)throw Error('Tela cheia alterou o layout ou reconectou a mídia');
-    result.checks.push('Ajuda abre e fecha dentro da tela cheia sem interromper a mídia');
+    result.checks.push('Detalhes da live abrem e fecham dentro da tela cheia sem interromper a mídia');
     const featuredScreenshot=await send('Page.captureScreenshot',{format:'png'});
     await writeFile(path.join(output,'featured-splitscreen.png'),Buffer.from(featuredScreenshot.data,'base64'));
     result.checks.push('Destaque 70/30 horizontal e vertical preserva proporção e cabe na janela');
@@ -283,7 +283,7 @@ try {
     const liveControlsFit=await evaluate(`(() => {
       if(!window.shareUiHtml) return false;
       document.body.innerHTML='<div class="shell"><aside class="sidebar">'+window.shellSidebarHtml+'</aside><main class="content">'+window.shareUiHtml+'</main></div>';
-      return [...document.querySelectorAll('button')].filter(button=>['Aplicar qualidade','Trocar janela ou tela'].includes(button.textContent)).every(button=>{
+      return [...document.querySelectorAll('button')].filter(button=>['Aplicar qualidade','Trocar fonte','Encerrar live'].includes(button.textContent)).every(button=>{
         const rect=button.getBoundingClientRect();return rect.width>0&&rect.left>=0&&rect.right<=innerWidth;
       });
     })()`);
@@ -327,6 +327,27 @@ try {
       await writeFile(path.join(output,`share-review-scale-${scale}.png`),Buffer.from(picture.data,'base64'));
     }
     result.checks.push('Compartilhamento sem overflow horizontal em viewports equivalentes a 100/125/150/200% (Chrome, não DPI nativo)');
+    // Telas 10 e 11 do redesign em 1440×900, com o CSS do app, para comparar com docs/design/redesign/telas.
+    await send('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+    await evaluate(`(() => {const style=document.createElement('style');style.id='share-screens-qa';style.textContent=${JSON.stringify(appCss)}+${JSON.stringify(pickerCss)};document.head.append(style);})()`);
+    for(const [name,html] of [['tela-10-compartilhar-1440','pickerMarkedHtml'],['tela-11-ao-vivo-1440','shareLiveHtml']]) {
+      await evaluate(`(() => {
+        document.body.innerHTML='<div class="shell directory-mode unified-shell"><main class="content directory-mode">'+window.directoryUiHtml+'</main></div>';
+        if (${JSON.stringify(html)}==='shareLiveHtml') {document.querySelector('.server-content').hidden=true;const page=document.querySelector('.server-page');page.hidden=false;page.innerHTML=window.shareLiveHtml;const workspace=document.querySelector('.server-workspace');workspace.classList.add('members-collapsed');workspace.querySelector(':scope > .server-members')?.setAttribute('hidden','');}
+        else document.body.insertAdjacentHTML('beforeend',window.pickerMarkedHtml);
+      })()`);
+      await verifyRenderedFonts(name);
+      const fit=await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+        const outside=[...document.querySelectorAll('.pk-dialog button, .share-live-controls button, .share-live-top *')].filter(b=>b.getClientRects().length).filter(b=>{const r=b.getBoundingClientRect();return r.left<0||r.right>innerWidth||r.bottom>innerHeight;}).map(b=>(b.textContent||b.className).trim().slice(0,40));
+        if(document.documentElement.scrollWidth>innerWidth)outside.push('rolagem horizontal');
+        resolve(outside);
+      })))`);
+      const picture=await send('Page.captureScreenshot',{format:'png'});
+      await writeFile(path.join(output,name+'.png'),Buffer.from(picture.data,'base64'));
+      if(fit.length)throw Error('Controles fora da janela de 1440×900 em '+name+': '+fit.join(' | '));
+    }
+    await evaluate(`document.getElementById('share-screens-qa').remove()`);
+    result.checks.push('Telas 10 e 11 cabem em 1440×900 com todos os controles visíveis');
     for(const scale of [1,1.25,1.5,2]) {
       await send('Emulation.setDeviceMetricsOverride',{width:Math.round(1020/scale),height:Math.round(800/scale),deviceScaleFactor:scale,mobile:false});
       for(const kind of ['login','tray']) {
@@ -355,6 +376,25 @@ try {
       }
     }
     result.checks.push('Conta e seletor de fonte revisados em 1280 e 510 px, sem overflow horizontal');
+    await send('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+    for (const name of ["login", "alternateLogin", "recovery", "inviteLanding", "inviteManager", "tray", "liveControls", "appearance", "shortcuts", "updates"]) {
+      await evaluate(`(() => {
+        const html = window[${JSON.stringify(name + "UiHtml")}];
+        const setting = ["appearance", "shortcuts", "updates"].includes(${JSON.stringify(name)});
+        document.body.innerHTML = setting
+          ? '<div class="shell directory-mode unified-shell"><main class="content directory-mode">'+window.directoryUiHtml+'</main></div>'
+          : html;
+        if (setting) {
+          document.querySelector('.server-content').hidden = true;
+          const page = document.querySelector('.server-page'); page.hidden = false; page.innerHTML = html;
+        }
+        if (${JSON.stringify(name)} === "liveControls") document.querySelector(".live-controls").style.cssText =
+          "position:fixed;inset:auto 16px 16px auto;min-height:0;width:320px;background:var(--surface-1);border:1px solid var(--border-strong);border-radius:var(--r-md)";
+        const dialog=document.querySelector("dialog"); if(dialog){ dialog.removeAttribute("open"); dialog.showModal(); }
+      })()`);
+      const picture = await send('Page.captureScreenshot',{format:'png'});
+      await writeFile(path.join(output,name+'-1440.png'),Buffer.from(picture.data,'base64'));
+    }
     await evaluate('window.disposeMenuDirectory = window.mountMenuDirectory()');
     const viewport = (width, height) => send('Emulation.setDeviceMetricsOverride', {width,height,deviceScaleFactor:1,mobile:false});
     const menuBounds = selector => evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {

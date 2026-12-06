@@ -6,6 +6,7 @@
 
 ## Estrutura
 - Barra lateral da Conta: ← # geral, seções (Conta, Aparência, Atalhos, Avisos, Reprodução de vídeo, Atualizações e, para admin do serviço, Serviço de transmissão), conta embaixo com a engrenagem ligada.
+- Seções sem cartão em volta: título da seção e separador de 1 px (v3.1).
 - Tema: três cartões com miniatura (Cinema, Papel, Alto contraste); o escolhido com borda 2 px em `text` e check.
 - Efeitos: Transparência e desfoque (liga `glass`), nota do Linux, Reduzir movimento (Seguir o sistema / Sempre / Nunca).
 - Tamanho do texto: 90–130 %.

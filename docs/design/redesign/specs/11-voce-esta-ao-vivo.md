@@ -12,7 +12,7 @@
 - Enquanto isso no # geral (três miniaturas) e **Registro** (eventos com hora, só você vê).
 
 ## Estados
-- Encerrar: sem diálogo; toast "Live encerrada · Desfazer" por 5 s.
+- Encerrar: sem diálogo; toast "Live encerrada" com o botão Desfazer por 5 s.
 - Pausada: prévia escurecida e "Imagem pausada"; Pausar vira Voltar a imagem.
 - Conexão piorou: ver 20 (Baixar para 720p).
 

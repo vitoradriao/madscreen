@@ -21,6 +21,13 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 windows = "0.62.2"
 
+# Debug com arquivo:linha so no workspace: rebuild ~35% mais rapido e PDB do sidecar 245 -> 77 MB.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

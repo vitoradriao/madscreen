@@ -126,12 +126,48 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   assert.equal(await muteLabel(), before);
   const help = () => evaluate(`(() => { const node = ${q(".watch-diagnostics[open]")}; if (!node) return null;
     const r = node.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()`);
+  const scrollBefore = await evaluate(`${q(".server-page")}.scrollHeight`);
+  // Imagem chegando como na tela 09: 1080p, 60 fps e cerca de 5,8 Mb/s.
+  await evaluate(`window.qaVideoStats = (start => () => { const s = (performance.now() - start) / 1000;
+    return { framesDecoded: 60 + Math.round(s * 60), bytesReceived: 1000 + Math.round(s * 725000), frameWidth: 1920, frameHeight: 1080 }; })(performance.now()); true`);
+  await until(`(() => {
+    const [size, fps] = document.querySelectorAll(".watch-diagnostics dd");
+    return size?.textContent === "1920 × 1080" && Math.abs(parseFloat(fps?.textContent) - 60) <= 1;
+  })()`, "estatísticas da imagem");
   await press("i", 73);
-  assert.equal(await help(), true, "I abre a ajuda existente inteira na janela");
+  assert.equal(await help(), true, "I abre os detalhes inteiros na janela");
+  // Tela 09: vidro de 352 px à direita, sobre o vídeo, com o i marcado e o foco no X.
+  const details = await evaluate(`(() => {
+    const panel = ${q(".watch-diagnostics[open]")}, stage = ${q(".watch-immersive-stage")}.getBoundingClientRect(), r = panel.getBoundingClientRect();
+    const info = ${q(".watch-info")}, style = getComputedStyle(info), pill = ${q(".watch-immersive-stage .controls")}.getBoundingClientRect();
+    const copy = panel.querySelector(".watch-help-actions > .btn").getBoundingClientRect();
+    return { glass: panel.classList.contains("glass"), width: Math.round(r.width), over: r.right <= stage.right && r.left >= stage.left && r.top >= stage.top && r.bottom <= stage.bottom,
+      abovePill: r.bottom <= pill.top, copyVisible: copy.top >= r.top && copy.bottom <= r.bottom - 1,
+      scroll: ${q(".server-page")}.scrollHeight, expanded: info.getAttribute("aria-expanded"), filled: style.backgroundColor !== "rgba(0, 0, 0, 0)",
+      sections: [...panel.querySelectorAll("h3")].map(node => node.textContent), rows: [...panel.querySelectorAll("dt")].map(node => node.textContent),
+      health: panel.querySelector(".watch-health").dataset.state, tips: panel.querySelectorAll(".watch-tips p").length };
+  })()`);
+  assert.deepEqual(details, { glass: true, width: 352, over: true, abovePill: true, copyVisible: true, scroll: scrollBefore, expanded: "true", filled: true,
+    sections: ["Imagem", "Som", "Se algo der errado"], rows: ["Resolução", "Quadros", "Recebendo", "Atraso", "Perdidos", "Som"], health: "online", tips: 2 }, "Detalhes da live");
+  assert.match(await focused(), /^Fechar detalhes/);
   await shot("ajuda-1440");
+  // Copiar: o rótulo vira "Copiado" e volta depois de 2 s.
+  await evaluate(`Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async text => { window.copiedDiagnostic = text; } } }); true`);
+  const copyButton = q(".watch-diagnostics[open] .watch-help-actions > .btn");
+  await evaluate(`${copyButton}.click(); true`);
+  await until(`${copyButton}.textContent === "Copiado"`, "rótulo Copiado");
+  assert.deepEqual(await evaluate(`Object.keys(JSON.parse(window.copiedDiagnostic).environment)`), ["system", "webview", "userAgent"]);
+  await wait(2100);
+  assert.equal(await evaluate(`${copyButton}.textContent`), "Copiar diagnóstico", "Copiado volta ao rótulo após 2 s");
+  // Imagem parada: o ponto vira aviso e a frase diz desde quando.
+  await evaluate(`window.qaVideoStats = (last => () => last)(window.qaVideoStats()); true`);
+  await until(`${q(".watch-diagnostics[open] .watch-health")}.dataset.state === "warn"`, "aviso de imagem travando");
+  assert.match(await evaluate(`${q(".watch-diagnostics[open] .watch-health")}.textContent`), /^Imagem travando desde \d\d:\d\d$/);
+  await evaluate(`${q(".watch-diagnostics[open] .watch-help-close")}.focus(); true`);
   await press("Escape", 27);
-  assert.equal(await help(), null, "Esc fecha a ajuda antes de sair");
-  assert.match(await focused(), /^Ajuda/);
+  assert.equal(await help(), null, "Esc fecha os detalhes antes de sair");
+  assert.match(await focused(), /^Detalhes da live/);
+  assert.equal(await evaluate(`${q(".watch-info")}.getAttribute("aria-expanded")`), "false");
   await press("l", 76);
   assert.deepEqual(await evaluate(`(() => ({
     open: !${q(".watch-alongside-picker")}.hidden,
@@ -302,7 +338,7 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
     immersive: stage.classList.contains("watch-immersive-stage"), idle: stage.classList.contains("watch-idle"),
     glass: stage.querySelectorAll(".glass:not([hidden])").length, alongside: view.getComputedStyle(stage.querySelector(".watch-alongside")).display,
     leave: stage.querySelector(".player-top > .btn:last-child").textContent }; })()`),
-  { immersive: false, idle: false, glass: 0, alongside: "none", leave: "Sair" }, "Mini-player fica como antes, sem ocultar os controles");
+  { immersive: false, idle: false, glass: 0, alongside: "none", leave: "Sair" }, "O mini-player deixa o modo teatro e mantém só os seus controles");
   const notice = await evaluate(`(() => { const range = document.createRange(); range.selectNodeContents(${q(".popout-placeholder")});
     const { top, bottom } = range.getBoundingClientRect(); return (top + bottom) / 2; })()`);
   assert.ok(Math.abs(notice - 450) < 40, "Aviso do mini-player no centro da janela: " + notice);
@@ -336,6 +372,22 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   await viewport(1440, 900);
   await press("Escape", 27);
   assert.equal(await evaluate("window.watch.page()"), "servers");
+
+  await open();
+  await evaluate("window.qaCompactVideo=document.querySelector('.watch-immersive-stage video'); window.watch.showDirectory('jogos'); if (!document.querySelector('.server-members')?.hidden) document.querySelector('[data-focuskey=toggle-members]').click(); true");
+  assert.deepEqual(await evaluate(`(() => {
+    const card=${q(".watch-compact")}, stage=card.querySelector(".stage");
+    return [card.getBoundingClientRect().width, stage.querySelector("video") === window.qaCompactVideo,
+      [...stage.querySelectorAll(".controls button")].filter(b=>b.getClientRects().length).length];
+  })()`), [340, true, 4]);
+  await shot("compacto-1440");
+  await evaluate(`window.watch.message("bruno", { type: "ended", generation: 9 }); true`);
+  await until(`${q(".watch-compact .stage .placeholder")}.textContent.includes("Bruno encerrou a live")`, "fim no cartão");
+  assert.equal(await evaluate("window.watch.beforeMinimize()"), true, "Minimizar durante o aviso de fim deixa a janela minimizar sem abrir mini-player");
+  assert.equal(await evaluate(`!!${q(".watch-compact .popout-placeholder")}`), false);
+  await wait(5150);
+  assert.equal(await evaluate(`${q(".watch-compact")}.hidden`), true, "Cartão sai após cinco segundos");
+  await evaluate("window.watch.showDirectory(); document.querySelector('[data-focuskey=channel-geral]')?.click(); true");
 
   // Fecha o fullscreen do player compacto e pede o imersivo antes da maximização voltar.
   await open();

@@ -1,10 +1,8 @@
 import { errorText, getForegroundSuggestion, listAudioApps, listSources, type AudioApp, type AudioChoice, type MonitorSource, type PickedSource, type SourceList, type WindowSource } from "../api";
 import { icon as lineIcon } from "@shared/icons";
-import { banner, el, segmented, svg } from "../dom";
+import { banner, el, svg } from "../dom";
 import "./picker.css";
 import { sourceForApp, type AppPreference } from "../share-history";
-
-type Tab = "windows" | "monitors";
 
 const dataUrl = (base64: string) => `data:image/png;base64,${base64}`;
 
@@ -15,23 +13,25 @@ function thumb(base64: string | null, placeholder: string): HTMLElement {
   } else {
     frame.append(el("span", { class: "pk-nothumb", textContent: placeholder }));
   }
+  // Marca da fonte escolhida (tela 10); aparece só no cartão com aria-pressed.
+  frame.append(el("span", { class: "pk-mark", ariaHidden: "true" }, svg(lineIcon("check", "sm"))));
   return frame;
 }
 
-function card(content: HTMLElement[], label: string, onPick: () => void): HTMLButtonElement {
+/** Cartão de fonte: o clique só marca; Ir ao vivo confirma. */
+interface Card { button: HTMLButtonElement; choice: PickedSource; thumbnail: string | null }
+
+function card(content: HTMLElement[], label: string): HTMLButtonElement {
   const button = el("button", { class: "pk-card", type: "button", title: label }, ...content);
   button.setAttribute("aria-label", label);
-  button.addEventListener("click", onPick);
+  button.setAttribute("aria-pressed", "false");
   return button;
 }
 
 function audioLabel(mode:AppPreference["audio"]):string {
   return mode==="window"?"som da janela":mode==="system"?"som do PC":mode==="custom"?"revisar som":"sem som";
 }
-function windowCard(source: WindowSource, onPick: (choice: PickedSource) => void, preference?:AppPreference): HTMLButtonElement {
-  const icon = source.icon_png_base64
-    ? el("img", { class: "pk-icon", src: dataUrl(source.icon_png_base64), alt: "", draggable: false })
-    : el("span", { class: "pk-icon pk-icon-empty" }, svg(lineIcon("logo")));
+function windowCard(source: WindowSource, preference?:AppPreference): Card {
   const meta = el(
     "div",
     { class: "pk-meta" },
@@ -39,19 +39,17 @@ function windowCard(source: WindowSource, onPick: (choice: PickedSource) => void
     el("div", { class: "pk-sub", textContent: `${source.process} · ${source.width}×${source.height}` }),
     preference?el("div",{class:"pk-sub",textContent:`Salvo: ${preference.height||"Nativa"} · ${preference.fps} FPS · ${audioLabel(preference.audio)}`}):null,
   );
-  const button=card([thumb(source.thumbnail_png_base64, "Sem prévia"), el("div", { class: "pk-info" }, icon, meta)], source.title, () =>
-    onPick({ kind: "window_handle", hwnd: source.hwnd, width: source.width, height: source.height, name: source.title,
-      ...(source.app_id&&source.instance_id?{appId:source.app_id,instanceId:source.instance_id,processName:source.process,selectionId:source.selection_id??undefined}:{}) }),
-  );
+  const button=card([thumb(source.thumbnail_png_base64, "Sem prévia"), meta], source.title);
   if(source.selection_id!=null&&(!source.app_id||!source.instance_id)){
     button.disabled=true;
     button.title="Não foi possível verificar esta janela. Use o seletor do Windows.";
     button.append(el("span",{class:"pk-sub",textContent:"Identidade indisponível · use o seletor do Windows"}));
   }
-  return button;
+  return { button, thumbnail: source.thumbnail_png_base64, choice: { kind: "window_handle", hwnd: source.hwnd, width: source.width, height: source.height, name: source.title,
+    ...(source.app_id&&source.instance_id?{appId:source.app_id,instanceId:source.instance_id,processName:source.process,selectionId:source.selection_id??undefined}:{}) } };
 }
 
-function monitorCard(source: MonitorSource, onPick: (choice: PickedSource) => void): HTMLButtonElement {
+function monitorCard(source: MonitorSource): Card {
   const name = `Tela ${source.index + 1}${source.primary ? " (principal)" : ""}`;
   const meta = el(
     "div",
@@ -59,10 +57,12 @@ function monitorCard(source: MonitorSource, onPick: (choice: PickedSource) => vo
     el("div", { class: "pk-title", textContent: name }),
     el("div", { class: "pk-sub", textContent: `${source.width}×${source.height}` }),
   );
-  return card([thumb(source.thumbnail_png_base64, "Sem prévia"), el("div", { class: "pk-info" }, el("span", { class: "pk-icon pk-icon-empty" }, svg(lineIcon("monitor"))), meta)], name, () =>
-    onPick({ kind: "monitor", index: source.index, width: source.width, height: source.height, name: `Tela ${source.index + 1}` }),
-  );
+  return { button: card([thumb(source.thumbnail_png_base64, "Sem prévia"), meta], name), thumbnail: source.thumbnail_png_base64,
+    choice: { kind: "monitor", index: source.index, width: source.width, height: source.height, name: `Tela ${source.index + 1}` } };
 }
+
+const sameSource = (a: PickedSource, b: PickedSource): boolean =>
+  a.kind === "monitor" ? b.kind === "monitor" && a.index === b.index : a.kind === "window_handle" && b.kind === "window_handle" && a.hwnd === b.hwnd;
 
 const AUDIO_KEY = "ms.audio.pick";
 const AUDIO_POLL_MS = 3000;
@@ -156,22 +156,34 @@ function focusableIn(root: ParentNode): HTMLElement[] {
   });
 }
 
+
 /**
- * Seletor próprio de janela ou tela. Resolve com a escolha, `{ kind: "picker" }` para usar o
- * seletor do Windows (também quando a listagem falha) ou `null` se o usuário cancelar.
+ * Painel Compartilhar tela (tela 10). As fontes ficam à esquerda; marcar uma mostra prévia, som e os
+ * ajustes de quem chama à direita, e Ir ao vivo confirma. Resolve com a escolha, `{ kind: "picker" }`
+ * para o seletor do sistema (também quando a listagem falha) ou `null` se o usuário cancelar.
  */
 export function pickSource(signal?: AbortSignal, options: {
-  quickStart?: boolean; liveChange?: boolean; recent?:AppPreference[]; onRecent?(preference:AppPreference):void; clearRecent?():void; removeRecent?(appId:string):void;
+  liveChange?: boolean; recent?:AppPreference[]; onRecent?(preference:AppPreference):void; clearRecent?():void; removeRecent?(appId:string):void;
+  /** Destino na frase de abertura, como "# geral". */
+  audience?: string;
+  /** Ajustes de quem chama (qualidade, quadros, conexão, canal): emprestados à coluna direita e devolvidos ao fechar. */
+  settings?: HTMLElement[];
+  /** Fonte marcada antes da confirmação, para quem chama recalcular a qualidade. */
+  onMark?(source: PickedSource): void;
 } = {}): Promise<PickedSource | null> {
   if (signal?.aborted) return Promise.resolve(null);
   return new Promise((resolve) => {
     const opener = captureOpener();
-    let tab: Tab = "windows";
+    // No Linux o portal ScreenCast mostra o seletor do próprio sistema; a lista do madscreen não se aplica.
+    const portal = /Linux/.test(navigator.userAgent);
     let list: SourceList | null = null;
     let suggestion: {hwnd:number;instance_id:string}|null = null;
     let loading = false;
     let token = 0;
     let finished = false;
+    let focusFirstCard = true;
+    let marked: Card | null = null;
+    const cards: Card[] = [];
     const silenced: HTMLElement[] = [];
     const prefs = loadAudioPrefs();
     let audioApps: AudioApp[] | null = null;
@@ -180,46 +192,44 @@ export function pickSource(signal?: AbortSignal, options: {
     let audioTouched = false;
     const chosenApps = new Set<number>();
     let audioPoll: ReturnType<typeof setInterval> | undefined;
+    const borrowed = (options.settings ?? []).map(node => ({ node, parent: node.parentNode, next: node.nextSibling }));
 
-    const tabs = segmented<Tab>(
-      [
-        { value: "windows", label: "Aplicativos" },
-        { value: "monitors", label: "Telas" },
-      ],
-      tab,
-      (value) => {
-        tab = value;
-        render();
-      },
-    );
-    const refresh = el("button", { class: "btn", type: "button" }, svg(lineIcon("refresh", "sm")), "Atualizar");
+    const refresh = el("button", { class: "btn sm", type: "button" }, svg(lineIcon("refresh", "sm")), "Atualizar");
     const close = el("button", { class: "pk-close", type: "button", title: "Cancelar" }, svg(lineIcon("x", "sm")));
     close.setAttribute("aria-label", "Cancelar");
-    const fallback = el("button", { class: "btn", type: "button", textContent: "Usar o seletor do Windows" });
+    const fallback = el("button", { class: "btn ghost sm", type: "button", textContent: "Usar o seletor do Windows", hidden: portal });
     const body = el("div", { class: "pk-body" });
     const audioPanel = el("section", { class: "pk-audio" });
     audioPanel.setAttribute("aria-label", "Som da transmissão");
-    const instructions = el("p", { class: "muted small", id: "pk-instructions", textContent: options.liveChange
-      ? "Escolha o som antes da fonte. Ao escolher a fonte, imagem e som serão trocados na live."
-      : options.quickStart
-      ? "Escolha o som antes da fonte. Clique na fonte para transmitir com a qualidade salva."
-      : "Escolha o som antes da fonte. Ao escolher a fonte, você volta para revisar e confirmar." });
+    const instructions = el("p", { class: "small muted", id: "pk-instructions", textContent: options.liveChange
+      ? "Ao confirmar, imagem e som serão trocados na live."
+      : "Marque uma janela ou tela. Nada é transmitido antes de Ir ao vivo." });
     if (options.recent?.length) instructions.append(" O som salvo na fonte vale até você alterar o painel.");
-    const scopeHint = el("p", { class: "pk-scope muted small" });
+    const reviewNote = banner("info","As outras fontes de som salvas não são reabertas automaticamente. Revise o controle de som e confirme de novo.");
+    const preview = el("div", { class: "pk-preview" });
+    const go = el("button", { class: "btn primary pk-go", type: "button" });
 
     const dialog = el(
       "div",
       { class: "pk-dialog", role: "dialog" },
-      el("header", { class: "pk-head" }, el("h2", {}, "Escolha o que compartilhar"), close),
-      el("div", { class: "pk-bar" }, tabs.root, refresh),
-      el("div", { class: "pk-content" }, audioPanel, scopeHint, body),
-      el("footer", { class: "pk-foot" }, instructions, fallback),
+      el("div", { class: "pk-sources" },
+        el("header", { class: "pk-head" },
+          el("div", { class: "pk-heading" }, el("h2", {}, "Compartilhar tela"),
+            el("p", { class: "muted", textContent: `Escolha o que ${options.audience ? `o pessoal de ${options.audience}` : "o pessoal"} vai ver.` })),
+          refresh),
+        el("div", { class: "pk-content" }, body),
+        el("footer", { class: "pk-foot" }, instructions, fallback)),
+      el("aside", { class: "pk-side" },
+        el("div", { class: "pk-side-head" }, el("span", { class: "eyebrow", textContent: "Prévia" }), close),
+        el("div", { class: "pk-side-body" }, preview, audioPanel, ...borrowed.map(item => item.node)), go),
     );
     dialog.setAttribute("aria-modal", "true");
-    dialog.setAttribute("aria-label", "Escolha o que compartilhar");
+    dialog.setAttribute("aria-label", "Compartilhar tela");
     dialog.setAttribute("aria-describedby", instructions.id);
     const overlay = el("div", { class: "pk-overlay" }, dialog);
 
+    const recentFor = (choice: PickedSource): AppPreference | undefined => choice.kind === "window_handle" && choice.appId
+      ? options.recent?.find(item => item.appId === choice.appId) : undefined;
     /** O som que acompanha a escolha: o app da janela, ou os apps/PC marcados para uma tela. */
     function audioFor(choice: PickedSource): AudioChoice | undefined {
       if (choice.kind === "window_handle") return prefs.windowAudio ? { system: false, apps: [], follow_window: true } : undefined;
@@ -228,25 +238,45 @@ export function pickSource(signal?: AbortSignal, options: {
       const apps = (audioApps ?? []).filter((app) => chosenApps.has(app.pid)).map((app) => app.pid);
       return apps.length > 0 ? { system: false, apps, follow_window: false } : undefined;
     }
-    function pick(choice: PickedSource) {
-      const preference = choice.kind === "window_handle" && choice.appId
-        ? options.recent?.find(item => item.appId === choice.appId) : undefined;
-      if(preference?.audio==="custom"&&!audioTouched){reviewCustomAudio();return;}
+    function mark(item: Card) {
+      marked = item;
+      const preference = recentFor(item.choice);
       if (preference) options.onRecent?.(preference);
-      const audio = preference&&!audioTouched?{
-        system:preference.audio==="system",follow_window:preference.audio==="window",apps:[],
-      }:audioFor(choice);
+      syncMarked();
+      if (preference?.audio === "custom" && !audioTouched) reviewCustomAudio();
+      options.onMark?.(item.choice);
+    }
+    function confirm() {
+      if (!marked) return;
+      const choice = marked.choice;
+      const preference = recentFor(choice);
+      if (preference?.audio === "custom" && !audioTouched) { reviewCustomAudio(); return; }
+      const audio = preference && !audioTouched ? {
+        system: preference.audio === "system", follow_window: preference.audio === "window", apps: [],
+      } : audioFor(choice);
       finish(audio ? { ...choice, audio } : choice);
     }
-    function reviewCustomAudio(){
-      body.prepend(banner("info","As outras fontes de som salvas não são reabertas automaticamente. Revise o controle de som abaixo e escolha a janela novamente."));
-      audioPanel.querySelector<HTMLInputElement>('input')?.focus();
+    function reviewCustomAudio() {
+      body.prepend(reviewNote);
+      audioPanel.querySelector<HTMLInputElement>("input")?.focus();
     }
     function pickRecent(preference:AppPreference) {
-      if(!list)return;
-      const source=sourceForApp(preference,list.windows);
-      if(!source)return;
-      pick(source);
+      const source = list && sourceForApp(preference, list.windows);
+      const item = source && cards.find(card => sameSource(card.choice, source));
+      if (item) mark(item);
+    }
+    function syncMarked() {
+      for (const item of cards) item.button.setAttribute("aria-pressed", String(!!marked && sameSource(item.choice, marked.choice)));
+      const size = marked?.choice.width && marked.choice.height ? `${marked.choice.width} × ${marked.choice.height}` : "";
+      preview.replaceChildren(
+        marked?.thumbnail ? el("img", { src: dataUrl(marked.thumbnail), alt: "", draggable: false })
+          : el("span", { class: "pk-nothumb", textContent: marked ? "Sem prévia" : "Escolha o que compartilhar" }),
+        size ? el("span", { class: "pk-size mono", textContent: size }) : "");
+      // Sem fonte, Ir ao vivo fica inativo e diz o que falta.
+      go.disabled = !marked;
+      go.replaceChildren(...(marked ? [el("span", { class: "pk-go-dot", ariaHidden: "true" }), options.liveChange ? "Trocar fonte" : "Ir ao vivo"] : ["Escolha o que compartilhar"]));
+      renderAudio();
+      syncAudioPoll();
     }
 
     function persistApps() {
@@ -254,14 +284,16 @@ export function pickSource(signal?: AbortSignal, options: {
       saveAudioPrefs(prefs);
     }
 
+    const monitorAudio = (): boolean => marked?.choice.kind === "monitor";
     function renderAudio() {
-      if (tab === "windows") {
-        const row = checkRow("Compartilhar também o som do aplicativo", "Só o áudio da janela escolhida, não o resto do PC.", prefs.windowAudio, (value) => {
+      if (!monitorAudio()) {
+        const row = checkRow("Som da janela", "Só o som deste app, não o resto do PC.", prefs.windowAudio, (value) => {
           audioTouched = true;
           prefs.windowAudio = value;
           saveAudioPrefs(prefs);
         });
-        audioPanel.replaceChildren(el("h3", { class: "pk-audio-title" }, "Som"), row.root);
+        row.root.classList.add("pk-switch");
+        audioPanel.replaceChildren(row.root);
         return;
       }
       const system = checkRow("Som do PC todo", "Tudo que toca no PC, menos o próprio madscreen.", prefs.system, (value) => {
@@ -271,13 +303,14 @@ export function pickSource(signal?: AbortSignal, options: {
         renderAudio();
         if (focused) audioPanel.querySelector<HTMLInputElement>("input")?.focus();
       });
-      const list = el("div", { class: "pk-audio-list" });
+      system.root.classList.add("pk-switch");
+      const apps = el("div", { class: "pk-audio-list" });
       if (audioError) {
-        list.append(el("p", { class: "muted small", textContent: "Não foi possível listar os aplicativos com som." }));
+        apps.append(el("p", { class: "muted small", textContent: "Não foi possível listar os aplicativos com som." }));
       } else if (audioApps === null) {
-        list.append(el("p", { class: "muted small", textContent: "Procurando aplicativos com som…" }));
+        apps.append(el("p", { class: "muted small", textContent: "Procurando aplicativos com som…" }));
       } else if (audioApps.length === 0) {
-        list.append(el("p", { class: "muted small", textContent: "Nenhum aplicativo está tocando som agora. Abra o aplicativo e ele aparece aqui." }));
+        apps.append(el("p", { class: "muted small", textContent: "Nenhum aplicativo está tocando som agora. Abra o aplicativo e ele aparece aqui." }));
       } else {
         for (const app of audioApps) {
           const row = checkRow(app.display_name, app.process_name, chosenApps.has(app.pid) && !prefs.system, (value) => {
@@ -285,14 +318,10 @@ export function pickSource(signal?: AbortSignal, options: {
             persistApps();
           }, app.active ? "tocando" : undefined);
           row.input.disabled = prefs.system;
-          list.append(row.root);
+          apps.append(row.root);
         }
       }
-      audioPanel.replaceChildren(
-        el("h3", { class: "pk-audio-title" }, "Som: escolha os aplicativos que quer compartilhar"),
-        system.root,
-        list,
-      );
+      audioPanel.replaceChildren(system.root, el("p", { class: "pk-audio-title", textContent: "Ou só estes aplicativos" }), apps);
     }
 
     async function loadAudio() {
@@ -310,13 +339,13 @@ export function pickSource(signal?: AbortSignal, options: {
         audioError = true;
       }
       // Não redesenha a lista enquanto o usuário usa um controle dela (perderia o foco).
-      if (tab === "monitors" && !audioPanel.contains(document.activeElement)) renderAudio();
+      if (monitorAudio() && !audioPanel.contains(document.activeElement)) renderAudio();
     }
     function syncAudioPoll() {
-      if (tab === "monitors" && audioPoll === undefined) {
+      if (monitorAudio() && audioPoll === undefined) {
         audioPoll = setInterval(() => void loadAudio(), AUDIO_POLL_MS);
         void loadAudio();
-      } else if (tab !== "monitors" && audioPoll !== undefined) {
+      } else if (!monitorAudio() && audioPoll !== undefined) {
         clearInterval(audioPoll);
         audioPoll = undefined;
       }
@@ -331,6 +360,10 @@ export function pickSource(signal?: AbortSignal, options: {
       document.removeEventListener("keydown", onKey, true);
       for (const node of silenced) node.inert = false;
       silenced.length = 0;
+      // Devolve os ajustes ao lugar de origem, do último para o primeiro (vizinhos emprestados voltam antes).
+      for (const { node, parent, next } of [...borrowed].reverse()) {
+        if (parent) parent.insertBefore(node, next); else node.remove();
+      }
       overlay.remove();
       resolve(result);
       restoreFocus(opener);
@@ -359,46 +392,41 @@ export function pickSource(signal?: AbortSignal, options: {
       }
     }
 
+    function wire(item: Card): HTMLButtonElement {
+      cards.push(item);
+      item.button.addEventListener("click", () => mark(item));
+      item.button.addEventListener("dblclick", () => { mark(item); confirm(); });
+      return item.button;
+    }
+    function group(title: string, iconName: "columns" | "monitor", items: HTMLElement[], empty: string, ...extra: HTMLElement[]): HTMLElement {
+      return el("section", { class: "pk-group" },
+        el("h3", { class: "pk-group-title eyebrow" }, svg(lineIcon(iconName, "sm")), title, el("span", { class: "pk-count", textContent: String(items.length) })),
+        items.length ? el("div", { class: "pk-grid" }, ...items) : el("p", { class: "pk-empty", textContent: empty }), ...extra);
+    }
+
     function render() {
-      tabs.set(tab);
-      scopeHint.textContent = tab === "windows"
-        ? "Compartilhe uma janela. As outras ficam fora da transmissão."
-        : "Tudo o que aparecer nesta tela poderá ser visto, inclusive notificações.";
-      renderAudio();
-      syncAudioPoll();
       refresh.disabled = loading;
+      if (portal) {
+        const system = el("button", { class: "btn primary", type: "button", textContent: "Escolher no seletor do sistema" });
+        system.addEventListener("click", () => finish({ kind: "picker" }));
+        body.replaceChildren(el("div", { class: "pk-portal" },
+          el("p", { class: "muted", textContent: "O sistema mostra o próprio seletor de janelas e telas. A prévia aparece depois da escolha." }), system));
+        refresh.hidden = true;
+        return;
+      }
       if (loading && !list) {
         body.replaceChildren(el("div", { class: "pk-empty" }, "Procurando janelas e telas…"));
         return;
       }
       if (!list) return;
-      const items = tab === "windows" ? list.windows : list.monitors;
-      if (items.length === 0 && !(tab==="windows"&&options.recent?.length)) {
-        body.replaceChildren(
-          el("div", { class: "pk-empty" }, tab === "windows" ? "Nenhuma janela aberta para compartilhar." : "Nenhuma tela encontrada."),
-        );
-        return;
-      }
-      const grid = el("div", { class: "pk-grid" });
-      if (tab === "windows") for (const w of list.windows) grid.append(windowCard(w, pick,options.recent?.find(p=>p.appId===w.app_id)));
-      else for (const m of list.monitors) grid.append(monitorCard(m, pick));
-      body.replaceChildren(grid);
-      if(tab==="windows"&&suggestion){
-        const candidate=list.windows.find(w=>w.hwnd===suggestion!.hwnd&&w.instance_id===suggestion!.instance_id);
-        if(candidate){
-          const suggested=el("section",{class:"pk-suggestion stack tight"},
-            el("h3",{},"Aplicativo usado recentemente"),
-            windowCard(candidate,pick,options.recent?.find(p=>p.appId===candidate.app_id)));
-          suggested.setAttribute("aria-label","Aplicativo sugerido");
-          body.prepend(suggested);
-        }
-      }
-      if(tab==="windows"&&options.recent?.length){
-        const recent=el("div",{class:"stack tight"},el("h3",{}, "Aplicativos recentes"));
+      cards.length = 0;
+      const sections: HTMLElement[] = [];
+      if(options.recent?.length){
+        const recent=el("section",{class:"pk-group stack tight"},el("h3",{class:"pk-group-title eyebrow"}, "Aplicativos recentes"));
         for(const preference of options.recent){
           const source=sourceForApp(preference,list.windows);
           const button=el("button",{class:"btn sm",type:"button",disabled:!source,
-            textContent:`${preference.processName} · ${preference.height||"Nativa"} · ${preference.fps} FPS · ${preference.audio==="window"?"som da janela":preference.audio==="system"?"som do PC":preference.audio==="custom"?"revisar som":"sem som"}${source?"":" · escolha a janela abaixo"}`});
+            textContent:`${preference.processName} · ${preference.height||"Nativa"} · ${preference.fps} FPS · ${audioLabel(preference.audio)}${source?"":" · escolha a janela abaixo"}`});
           button.addEventListener("click",()=>pickRecent(preference));
           const remove=el("button",{class:"btn ghost sm",type:"button",textContent:"Remover"});
           remove.setAttribute("aria-label",`Remover ${preference.processName} dos recentes`);
@@ -407,8 +435,29 @@ export function pickSource(signal?: AbortSignal, options: {
         }
         const clear=el("button",{class:"btn ghost sm",type:"button",textContent:"Limpar aplicativos recentes"});
         clear.addEventListener("click",()=>{options.clearRecent?.();options.recent=[];render();});
-        recent.append(clear);body.prepend(recent);
+        recent.append(clear);sections.push(recent);
       }
+      const candidate = suggestion && list.windows.find(w=>w.hwnd===suggestion!.hwnd&&w.instance_id===suggestion!.instance_id);
+      if(candidate){
+        const suggested=el("section",{class:"pk-group pk-suggestion"},
+          el("h3",{class:"pk-group-title eyebrow"},"Aplicativo usado recentemente"),
+          wire(windowCard(candidate,options.recent?.find(p=>p.appId===candidate.app_id))));
+        suggested.setAttribute("aria-label","Aplicativo sugerido");
+        sections.push(suggested);
+      }
+      sections.push(
+        group("Janelas", "columns", list.windows.map(w => wire(windowCard(w, options.recent?.find(p=>p.appId===w.app_id)))), "Nenhuma janela aberta para compartilhar."),
+        group("Telas inteiras", "monitor", list.monitors.map(m => wire(monitorCard(m))), "Nenhuma tela encontrada.",
+          el("p", { class: "pk-warn small" }, svg(lineIcon("eye", "sm")), "Tela inteira mostra notificações e outras janelas para todos.")),
+      );
+      body.replaceChildren(...sections);
+      // A marcação sobrevive a Atualizar enquanto a fonte continuar na lista.
+      const current = marked && cards.find(item => sameSource(item.choice, marked!.choice));
+      marked = current ?? null;
+      syncMarked();
+      const first = cards.find(item => !item.button.disabled);
+      if (focusFirstCard && first && (document.activeElement === close || !dialog.contains(document.activeElement))) first.button.focus();
+      focusFirstCard = false;
     }
 
     async function load() {
@@ -435,9 +484,20 @@ export function pickSource(signal?: AbortSignal, options: {
       render();
     }
 
+    // Setas percorrem as fontes; Enter marca; Tab segue para os ajustes.
+    body.addEventListener("keydown", (event) => {
+      const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+      if (!step || !(event.target instanceof HTMLButtonElement) || !event.target.matches(".pk-card")) return;
+      const all = [...body.querySelectorAll<HTMLButtonElement>(".pk-card:not(:disabled)")];
+      const next = all[all.indexOf(event.target) + step];
+      if (!next) return;
+      event.preventDefault();
+      next.focus();
+    });
+    go.addEventListener("click", confirm);
     close.addEventListener("click", () => finish(null));
     fallback.addEventListener("click", () => finish({ kind: "picker" }));
-    refresh.addEventListener("click", () => { void load(); if (tab === "monitors") void loadAudio(); });
+    refresh.addEventListener("click", () => { void load(); if (monitorAudio()) void loadAudio(); });
     overlay.addEventListener("mousedown", (event) => {
       if (event.target === overlay) finish(null);
     });
@@ -449,7 +509,8 @@ export function pickSource(signal?: AbortSignal, options: {
       child.inert = true;
       silenced.push(child);
     }
-    (tabs.root.querySelector("button") ?? focusableIn(dialog)[0])?.focus();
-    void load();
+    syncMarked();
+    close.focus();
+    if (portal) render(); else void load();
   });
 }

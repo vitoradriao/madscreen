@@ -2,11 +2,14 @@ import { mountChannel } from "./channel-fixture";
 import { mountSidebar } from "./sidebar-fixture";
 import { mountWatch } from "./watch-fixture";
 import { checkFriends } from "./friends-fixture";
-import { createLogin, createWatchLayout } from "../shared/ui";
+import { createInviteLanding, createInviteManager } from "../shared/invite-ui";
+import { createLogin, createRecoveryNotice, createWatchLayout } from "../shared/ui";
+import { createLiveControls } from "../../apps/madscreen-app/src/live-controls";
 import { showTrayNotice } from "../../apps/madscreen-app/src/tray-notice";
 import { MadClient, ApiFailure } from "../shared/client";
 import { createSfuAdminPanel } from "../shared/sfu-admin";
 import { createServers } from "../shared/servers-ui";
+import { createShortcutSettings } from "../../apps/madscreen-app/src/views/shortcuts";
 import { createSettingsView } from "../../apps/madscreen-app/src/views/settings";
 import { createWatchView } from "../../apps/madscreen-app/src/views/watch";
 import { client as appClient } from "../../apps/madscreen-app/src/session";
@@ -20,6 +23,7 @@ import { checkShareHistory } from "./share-history-fixture";
 import { Room, RoomEvent, publication, track } from "./fake-sdk.mjs";
 import { icon } from "../shared/icons";
 import { currentTheme, initializeTheme, setTheme } from "../shared/theme";
+import { setWatchKey, watchKey } from "../shared/watch-keys";
 
 Object.assign(window, { mountSidebar, mountChannel, mountWatch: (app: boolean) => mountWatch(app, {
   client, sendTracks,
@@ -97,7 +101,39 @@ try {
   fallbackDetails.open = false; await flush();
   check(!login.querySelector("details")!.open && Array.from(login.querySelectorAll("button")).find(b=>b.textContent?.includes("Google"))!.hidden, "Discord principal, contingência expansível e provedor desabilitado oculto");
   (window as any).loginUiHtml=login.outerHTML;
+  login.querySelector("details")!.open = true;
+  await flush();
+  (window as any).alternateLoginUiHtml=login.outerHTML;
   login.remove();
+  let savedRecovery = "";
+  const recovery = createRecoveryNotice("EXEMPLO-DE-CHAVE-TESTE", () => {}, {
+    save: async key => { savedRecovery = key; return true; },
+  });
+  document.body.append(recovery);
+  (window as any).recoveryUiHtml = recovery.outerHTML;
+  [...recovery.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent==="Salvar em arquivo")!.click();
+  await flush();
+  check(recovery.textContent?.includes("Chave salva") && savedRecovery==="EXEMPLO-DE-CHAVE-TESTE"
+    && [...recovery.querySelectorAll("button")].find(button=>button.textContent==="Continuar")?.disabled,
+    "Salvar a chave usa o seletor do app e ainda exige confirmação de que foi guardada");
+  recovery.remove();
+  const inviteClient = new MadClient(location.origin);
+  inviteClient.previewInvite = async () => ({ kind:"server", inviter:{id:"ana",username:"ana",displayName:"Ana",avatar:null},
+    server:{id:"os",name:"Os de Sempre"}, channel:{id:"geral",name:"geral"}, expiresAt:Math.floor(Date.now()/1000)+86400, uses:2, maxUses:5 });
+  inviteClient.request = async () => ({ downloadAvailable:true }) as never;
+  const inviteLanding = createInviteLanding(inviteClient, "DEMO-2026", "bruno");
+  document.body.append(inviteLanding);
+  await flush();
+  check(inviteLanding.querySelector("a")?.textContent==="Assistir pelo navegador" && inviteLanding.querySelector("h1")?.textContent==="Assistir à live" && inviteLanding.textContent?.includes("Restam 3 usos")
+    && inviteLanding.querySelector('a[href="/download/windows"]'), "Convite de live destaca assistir e informa usos reais");
+  (window as any).inviteLandingUiHtml = inviteLanding.outerHTML;
+  inviteLanding.remove();
+  inviteClient.listInvites = async () => [{ code:"DEMO-2026", kind:"server", expires:Math.floor(Date.now()/1000)+86400, uses:2, max_uses:5, revoked:0 }];
+  const inviteList = createInviteManager(inviteClient, "os") as HTMLDetailsElement;
+  document.body.append(inviteList); inviteList.open = true;
+  await flush();
+  (window as any).inviteManagerUiHtml = inviteList.outerHTML;
+  inviteList.remove();
   let opens=0;
   const oauthClient = new MadClient(location.origin);
   oauthClient.providers = async () => ({discord:true,google:false,firstUser:false});
@@ -121,16 +157,42 @@ try {
   let hides=0;
   showTrayNotice(async()=>{hides++;});
   const trayDialog=document.querySelector<HTMLDialogElement>("#tray-notice")!;
-  check(trayDialog.open&&trayDialog.textContent?.includes("Parar compartilhamento")&&document.activeElement?.textContent==="Continuar no app", "Primeiro fechamento explica bandeja, preserva janela e inicia foco em continuar");
+  check(trayDialog.open&&trayDialog.textContent?.includes("Encerrar live")&&document.activeElement?.textContent==="Continuar no app", "Primeiro fechamento explica bandeja, preserva janela e inicia foco em continuar");
   (window as any).trayUiHtml=trayDialog.outerHTML;
   trayDialog.querySelectorAll<HTMLButtonElement>("button")[1]!.click();await flush();
   check(hides===1&&!document.querySelector("#tray-notice"), "Confirmação da bandeja oculta somente pela ação explícita");
+  const liveControlsActions: string[] = [];
+  const liveControls = createLiveControls(async action => { liveControlsActions.push(action); }, async () => { liveControlsActions.push("open"); });
+  liveControls.render({ phase:"live", session_id:20, publishing:true, publishing_connected:true, source:"Janela do teste",
+    width:1920, height:1080, fps:60, audio_active:1, privacy_supported:true } as any);
+  document.body.append(liveControls.root);
+  [...liveControls.root.querySelectorAll("button")].find(button => button.textContent==="Pausar imagem")!.click();
+  check(liveControlsActions.join()==="pause" && liveControls.root.textContent?.includes("Conectado"), "O painel da bandeja usa os controles e a conexão da live existente");
+  const localViewers = liveControls.root.querySelector<HTMLElement>('[aria-label="Quem assiste"]')!;
+  liveControls.renderViewers({sessionId: 19, connections: 1, names: ["Sessão anterior"]});
+  check(localViewers.hidden && !localViewers.textContent, "A bandeja descarta nomes de outra sessão");
+  liveControls.renderViewers({sessionId: 20, connections: 2, names: ["Pessoa de teste (2 conexões)"]});
+  check(!localViewers.hidden && localViewers.textContent?.includes("Pessoa de teste (2 conexões)")
+    && localViewers.textContent.includes("1 pessoa assistindo"), "A bandeja mostra os nomes e conexões da live atual");
+  (window as any).liveControlsUiHtml = liveControls.root.outerHTML;
+  liveControls.render({phase: "idle"} as any);
+  check(localViewers.hidden && !localViewers.textContent, "Encerrar a live limpa os nomes na bandeja");
+  liveControls.root.remove();
   await checkFriends(check, flush);
   await checkShareResolution(check, flush);
   await checkShareChanges(check, flush);
-  await checkShareFlow(check, flush);
+  await checkShareFlow(check, flush, event => {
+    const socket = Socket.instances.findLast(item => {
+      const url = new URL(item.url);
+      return url.pathname === "/api/stream/ws" && url.searchParams.get("owner") === "host";
+    })!;
+    socket.onmessage({ data: JSON.stringify(event) });
+  });
   await checkShareHistory(check, flush);
   await checkMiniPlayer(check, flush);
+  check(!setWatchKey("mute", "f") && watchKey("mute")==="m", "Tecla de outra ação preserva o atalho anterior");
+  check(setWatchKey("mute", "v") && watchKey("mute")==="v", "O atalho editado é usado pelo player");
+  setWatchKey("mute", "m");
   const appSession=appClient.session,appRequest=appClient.request,appIce=appClient.iceServers;
   appClient.session=client.session;appClient.request=client.request.bind(client);appClient.iceServers=client.iceServers.bind(client);
   const watchView=createWatchView(()=>watchView.show?.(),()=>{},()=>{});
@@ -139,11 +201,16 @@ try {
     watchView.show?.();watchView.watch({username:'compact-test',displayName:'Nome do compacto'});await flush();
     const video=watchView.panel.root.querySelector('video')!,stream=video.srcObject,roomCount=Room.instances.length;
     watchView.hide?.();
-    [...watchView.compact.querySelectorAll<HTMLButtonElement>('button')].find(button=>button.textContent==='Recolher player')!.click();
-    check(watchView.compact.classList.contains('collapsed') && Room.instances.length===roomCount && video.srcObject===stream,
-      'Recolher player preserva o vídeo e a conexão sem encerrar a reprodução');
-    [...watchView.compact.querySelectorAll<HTMLButtonElement>('button')].find(button=>button.textContent==='Voltar para Assistir')!.click();
-    check(watchView.compact.hidden && watchView.root.contains(video),'Retornar do compacto recolhido restaura o mesmo player');
+    check(!watchView.compact.hidden && video.srcObject===stream && Room.instances.length===roomCount,
+      "Navegar preserva o mesmo vídeo e a conexão no cartão compacto");
+    watchView.compact.querySelector<HTMLButtonElement>('[aria-label="Expandir"]')!.click();
+    check(watchView.compact.hidden && watchView.root.contains(video), "Expandir devolve o mesmo palco ao teatro");
+    watchView.hide?.();
+    watchView.compact.querySelector<HTMLButtonElement>(".watch-compact-footer button")!.click();
+    check(watchView.compact.hidden && watchView.root.contains(video), "Voltar devolve o mesmo palco ao teatro");
+    watchView.hide?.();
+    watchView.compact.querySelector<HTMLButtonElement>('[aria-label="Fechar player"]')!.click();
+    check(watchView.compact.hidden && watchView.panel.count===0, "Fechar o cartão encerra a reprodução");
   } finally { watchView.dispose?.();watchView.root.remove();watchView.compact.remove();appClient.session=appSession;appClient.request=appRequest;appClient.iceServers=appIce; }
   const failedMini=createWatchLayout(client,{popout:async()=>{throw Error('Janela de teste indisponível');}});
   document.body.append(failedMini.root);
@@ -155,6 +222,50 @@ try {
       'Falha de mini-player é visível sobre o vídeo sem exigir abrir ajuda');
   } finally { failedMini.dispose();failedMini.root.remove(); }
   const previousInternals=(window as any).__TAURI_INTERNALS__;
+  const shortcutStorage = "ms.live-shortcuts";
+  let portalResponse = ["registered", "registered", "registered"];
+  let portalCalls = 0;
+  (window as any).__TAURI_INTERNALS__ = { invoke: async (command: string) => {
+    if (command === "shortcut_platform") return "portal";
+    if (command === "configure_live_shortcuts") { portalCalls++; return portalResponse; }
+    throw Error(`Comando inesperado: ${command}`);
+  }};
+  const previousTauriFlag = (window as any).isTauri;
+  (window as any).isTauri = true;
+  const shortcuts = createShortcutSettings();
+  (window as any).isTauri = previousTauriFlag;
+  document.body.append(shortcuts);
+  try {
+    await flush();
+    const register = [...shortcuts.querySelectorAll("button")].find(button => button.textContent === "Registrar no sistema")!;
+    const edit = shortcuts.querySelector<HTMLButtonElement>('.shortcut-row button')!;
+    const statuses = () => [...shortcuts.querySelectorAll('.shortcut-row [role="status"]')].slice(0,3).map(item => item.textContent).join();
+    const editFirst = () => {
+      edit.click();
+      edit.dispatchEvent(new KeyboardEvent("keydown", { key: "F9", code: "F9", ctrlKey: true, shiftKey: true, bubbles: true }));
+    };
+    register.click(); await flush();
+    const saved = localStorage.getItem(shortcutStorage);
+    check(portalCalls === 1 && saved?.includes("Ctrl+Shift+P") && statuses() === "Registrado,Registrado,Registrado",
+      "Sessão completa do portal confirma e salva os três atalhos");
+    portalResponse = ["registered", "refused", "registered"];
+    editFirst(); await flush();
+    check(portalCalls === 2 && saved === localStorage.getItem(shortcutStorage) && edit.textContent === "Ctrl+Shift+P"
+      && statuses() === "Registrado,Registrado,Registrado" && shortcuts.textContent?.includes("Os atalhos anteriores foram mantidos"),
+      "Resposta parcial com sessão anterior mantém as teclas e os estados ativos");
+    register.click(); await flush();
+    check(portalCalls === 3 && saved === localStorage.getItem(shortcutStorage)
+      && statuses() === "Registrado,Registrado,Registrado", "Registrar sem editar também preserva a sessão anterior após recusa");
+    portalResponse = ["registered", "registered", "registered"];
+    editFirst(); await flush();
+    check(portalCalls === 4 && localStorage.getItem(shortcutStorage)?.includes("Ctrl+Shift+F9")
+      && edit.textContent === "Ctrl+Shift+F9" && !shortcuts.textContent?.includes("Os atalhos anteriores foram mantidos"),
+      "Troca completa posterior salva o novo atalho e limpa o aviso de recusa");
+  } finally {
+    shortcuts.remove();
+    localStorage.removeItem(shortcutStorage);
+    (window as any).__TAURI_INTERNALS__ = previousInternals;
+  }
   const decodeCalls:any[]=[];let decodeFail=false;
   (window as any).__TAURI_INTERNALS__={invoke:async(command:string,args:any)=>{
     decodeCalls.push({command,args});
@@ -174,6 +285,10 @@ try {
   check(decodeInput.checked&&!decodeInput.disabled&&decodeSettings.root.textContent?.includes('Não foi possível salvar'),"Falha ao salvar compatibilidade restaura checkbox e permite tentar novamente");
   decodeSettings.dispose?.();decodeUpdates.dispose();decodeSettings.root.remove();(window as any).__TAURI_INTERNALS__=previousInternals;
   (window as any).settingsUiHtml=decodeSettings.root.outerHTML;
+  for (const [label, name] of [["Aparência", "appearance"], ["Atalhos", "shortcuts"], ["Atualizações", "updates"]]) {
+    [...decodeSettings.root.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find(button => button.textContent===label)!.click();
+    (window as any)[name+"UiHtml"]=decodeSettings.root.outerHTML;
+  }
   const updateCalls:string[]=[];
   let failDownload=true,failPrepare=true,failInstall=true;
   const updateResource={version:"fixture",close:async()=>{updateCalls.push("close");},
@@ -390,6 +505,10 @@ try {
   const removeDialog=document.querySelector<HTMLDialogElement>('.server-dialog')!;
   check(removeDialog.textContent?.includes('Todos os canais, convites e transmissões'),"Apagar servidor mantém confirmação explícita das consequências");
   check(document.getElementById(removeDialog.getAttribute('aria-describedby')!)?.textContent?.includes('Todos os canais'), "Confirmação destrutiva associa consequências à descrição acessível");
+  const confirmName = removeDialog.querySelector("input")!;
+  confirmName.value = "outro nome";
+  removeDialog.querySelector("form")!.requestSubmit();
+  check(removeDialog.open && confirmName.getAttribute("aria-invalid")==="true", "Apagar servidor exige o nome correto");
   ownerDirectory.update({ servers: [] } as any);
   removeDialog.querySelector<HTMLButtonElement>('button[type="button"]')!.click();await flush();
   check(document.activeElement === ownerDirectory.root.querySelector('.server-add-menu > summary'), "Cancelar após remoção do acionador recupera foco na navegação disponível");
@@ -483,9 +602,10 @@ try {
   Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async(text:string)=>{copiedDiagnostic=text;}}});
   const diagnosticButton=slots[0]!.querySelector<HTMLButtonElement>('.watch-diagnostics button[title^="Copie logo"]')!;
   const help=slots[0]!.querySelector<HTMLDetailsElement>('.watch-diagnostics')!;
-  check(!help.open && slots[0]!.querySelector('.hud')?.closest('.watch-diagnostics')===help,"Estatísticas e diagnóstico ficam sob demanda, fora do vídeo");
-  slots[0]!.querySelector<HTMLButtonElement>('.controls button[aria-label^="Ajuda"]')!.click();
-  check(help.open,"Ajuda do player abre detalhes por ação sem interromper a live");
+  const infoButton=slots[0]!.querySelector<HTMLButtonElement>('.controls button[aria-label^="Detalhes da live"]')!;
+  check(!help.open && help.querySelectorAll('dd.mono').length===6 && infoButton.getAttribute('aria-expanded')==='false',"Estatísticas e diagnóstico ficam sob demanda, fora do vídeo");
+  infoButton.click();
+  check(help.open && infoButton.getAttribute('aria-expanded')==='true' && help.querySelector('.watch-health')?.textContent!=='',"Detalhes da live abrem por ação, com o i marcado e o estado em palavra, sem interromper a live");
   check(help.parentElement===layout.root.querySelector('.watch-help-host') && help.querySelector('.watch-help-actions')?.contains(diagnosticButton),
     "Ajuda identificada ocupa o suporte do layout e oferece diagnóstico antes dos detalhes técnicos");
   {
@@ -494,13 +614,17 @@ try {
     check(layout.root.querySelector('.watch-grid')?.contains(host)===true && host.dataset.side==='end' && selectorsPressed.length===1,
       "Ajuda da Tela 1 cobre só a área das telas, do outro lado, e o seletor marca uma tela");
     const help2=slots[1]!.querySelector<HTMLDetailsElement>('.watch-diagnostics')!;
-    slots[1]!.querySelector<HTMLButtonElement>('.controls button[aria-label^="Ajuda"]')!.click();
+    slots[1]!.querySelector<HTMLButtonElement>('.controls button[aria-label^="Detalhes da live"]')!.click();
     check(help2.open && !help.open && help2.parentElement===host && host.dataset.side==='start' && host.querySelectorAll('.watch-diagnostics[open]').length===1,
       "Trocar a ajuda para a Tela 2 fecha a anterior e abre sobre a Tela 1, sem esconder a pessoa escolhida");
-    slots[0]!.querySelector<HTMLButtonElement>('.controls button[aria-label^="Ajuda"]')!.click();
+    slots[0]!.querySelector<HTMLButtonElement>('.controls button[aria-label^="Detalhes da live"]')!.click();
   }
   diagnosticButton.click();await flush();
-  check(diagnosticButton.textContent==="Copiado"&&JSON.parse(copiedDiagnostic).schema===1,"Diagnóstico é copiado por ação do espectador sem envio ao servidor");
+  {
+    const copied=JSON.parse(copiedDiagnostic);
+    check(diagnosticButton.textContent==="Copiado"&&copied.schema===1&&typeof copied.environment?.system==="string"&&copied.environment.webview==="navegador",
+      "Diagnóstico com sistema e WebView é copiado por ação do espectador sem envio ao servidor");
+  }
   Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async()=>{throw Error('clipboard recusado');}}});
   diagnosticButton.click();await flush();
   check(diagnosticButton.textContent==="Não foi possível copiar","Falha ao copiar diagnóstico informa o resultado e mantém a transmissão");

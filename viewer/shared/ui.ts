@@ -2,8 +2,8 @@
 import { ApiFailure, clearPkce, savedPkce, pendingInvite, rememberInvite, WatchSession, type FriendView, type InviteDestination, type MadClient, type ServerChannel, type Snapshot, type UserView, type WatchState, type WatchStats, type VideoQuality } from "./client";
 import { ago, banner, copyText, el, initials, segmented, svg, tint } from "./dom";
 import { icon } from "./icons";
-import { diagnosticGuidance } from "./diagnostic-guidance";
 import { videoTheme } from "./theme";
+import { watchKey } from "./watch-keys";
 import { confirmInvite, createInviteManager } from "./invite-ui";
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -56,7 +56,8 @@ function describe(input: HTMLElement, hint: HTMLElement): void {
 
 export function createLogin(client: MadClient, options: LoginOptions): HTMLElement {
   const alerts = el("div", { class: "stack tight" });
-  const say = (kind: "error" | "info" | "ok", text: string): void => alerts.replaceChildren(banner(kind, text));
+  const say = (kind: "error" | "info" | "ok", text: string): void =>
+    alerts.replaceChildren(el("div", { class: `banner ${kind === "error" ? "auth-error" : kind}`, role: kind === "error" ? "alert" : "status" }, text));
   let abort: AbortController | null = null;
   options.signal?.addEventListener("abort", () => abort?.abort(), { once: true });
 
@@ -177,7 +178,7 @@ export function createLogin(client: MadClient, options: LoginOptions): HTMLEleme
   const loginForm = el("form", { class: "stack", noValidate: true, hidden: true }, field("Nome de usuário", loginUser), field("Chave de recuperação", recovery), lostKey, enter);
 
   const mode = segmented<"invite" | "account">(
-    [{ value: "invite", label: "Criar conta com convite" }, { value: "account", label: "Entrar com chave" }],
+    [{ value: "invite", label: "Criar conta" }, { value: "account", label: "Entrar com chave" }],
     "invite",
     (value) => {
       registerForm.hidden = value !== "invite";
@@ -265,7 +266,7 @@ export function createLogin(client: MadClient, options: LoginOptions): HTMLEleme
 }
 
 /** Mostra a chave de recuperação uma única vez, depois do cadastro por convite ou da troca em Conta. */
-export function createRecoveryNotice(key: string, done: () => void, options: { title?: string; doneLabel?: string } = {}): HTMLElement {
+export function createRecoveryNotice(key: string, done: () => void, options: { title?: string; doneLabel?: string; save?(key: string): Promise<boolean> } = {}): HTMLElement {
   const copy = el("button", { class: "btn", type: "button" }, svg(icon("copy", "sm")), "Copiar chave");
   copy.addEventListener("click", () => { void copyText(key).then((ok) => { copy.lastChild!.textContent = ok ? "Chave copiada" : "Selecione a chave e copie"; }); });
   const ok = el("button", { class: "btn primary", type: "button", textContent: options.doneLabel ?? "Continuar", disabled: true });
@@ -274,6 +275,16 @@ export function createRecoveryNotice(key: string, done: () => void, options: { t
   saved.addEventListener("change", () => { ok.disabled = !saved.checked; });
   const heading = el("h2", { tabIndex: -1, textContent: options.title ?? "Guarde sua chave de recuperação" });
   const box = el("div", { class: "keybox mono recovery-key", textContent: key });
+  const saveResult = el("p", { class: "small", role: "status" });
+  const save = el("button", { class: "btn", type: "button", hidden: !options.save }, svg(icon("download", "sm")), "Salvar em arquivo");
+  save.addEventListener("click", async () => {
+    if (!options.save) return;
+    save.disabled = true;
+    saveResult.textContent = "";
+    try { if (await options.save(key)) saveResult.textContent = "Chave salva."; }
+    catch { saveResult.textContent = "Não foi possível salvar a chave. Tente novamente ou copie o texto."; }
+    finally { save.disabled = false; }
+  });
   box.setAttribute("aria-label", `Chave de recuperação: ${key}`);
   const root = el(
     "div",
@@ -281,7 +292,8 @@ export function createRecoveryNotice(key: string, done: () => void, options: { t
     heading,
     el("p", { class: "muted", textContent: "Ela funciona como a sua senha: sem ela, você não entra de novo se sair da conta ou trocar de computador. A chave não aparece outra vez, mas você pode gerar uma nova em Conta enquanto estiver conectado." }),
     box,
-    el("div", { class: "row" }, copy),
+    el("div", { class: "row" }, copy, save),
+    saveResult,
     el("label", { class: "row check" }, saved, "Guardei a chave em um lugar seguro"),
     el("div", { class: "row" }, ok),
   );
@@ -529,7 +541,7 @@ interface ImmersiveWatch {
 }
 
 export interface WatchOptions {
-  popout?(stage: HTMLElement, title: string): Promise<{ close(): void }>;
+  popout?(stage: HTMLElement, title: string, onReturn?: () => void): Promise<{ close(): void }>;
   keyboardActive?(): boolean;
   /** Ajuda compartilhada pelo layout, sem redimensionar os vídeos. */
   helpHost?: HTMLElement;
@@ -579,11 +591,23 @@ export function formatVideoQuality(q: VideoQuality | undefined): string {
   return `Qualidade (últimos ${Math.round(q.windowSeconds)} s): QP médio ${q.qpAverage === null ? "indisponível (o decodificador por hardware não informa; veja o diagnóstico de quem transmite)" : n(q.qpAverage)} · keyframes ${n(q.keyframesPerMinute)}/min · PLI ${n(q.pliPerMinute)}/min · NACK ${n(q.nackPerMinute)}/min · ${q.codec ?? "codec indisponível"} · decoder ${q.decoder ?? "indisponível"}`;
 }
 
+/** Sistema e WebView do diagnóstico copiado. A sessão gráfica (Wayland/X11) não é visível para a página. */
+function environment(): { system: string; webview: string; userAgent: string } {
+  const userAgent = navigator.userAgent;
+  const linux = /Linux/.test(userAgent);
+  const edge = /Edg\/([\d.]+)/.exec(userAgent)?.[1];
+  return {
+    system: /Windows/.test(userAgent) ? "Windows" : linux ? "Linux" : /Mac OS X/.test(userAgent) ? "macOS" : "outro",
+    webview: !(window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ ? "navegador" : edge ? `WebView2 ${edge}` : linux ? "WebKitGTK" : "WebKit",
+    userAgent,
+  };
+}
+
 function soundAllowed(): boolean {
   return navigator.userActivation?.hasBeenActive ?? true;
 }
 
-export function createWatchPanel(client: MadClient, options: WatchOptions & { immersive?: ImmersiveWatch } = {}) {
+export function createWatchPanel(client: MadClient, options: WatchOptions & { immersive?: ImmersiveWatch; onExpand?(): void } = {}) {
   let detached: { close(): void } | null = null;
   let detachGeneration = 0;
   let session: WatchSession | null = null;
@@ -599,6 +623,10 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   let watchingUser = "";
   let immersive = false;
   let applied = false;
+  let compact = false;
+  let liveSince: number | undefined;
+  let clock: ReturnType<typeof setInterval> | undefined;
+  let endedAt: number | undefined;
   let channelName: string | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let idleDelay = 0;
@@ -607,35 +635,33 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   video.setAttribute("aria-label", "Tela compartilhada");
   video.disablePictureInPicture = true;
   const message = el("div", { class: "placeholder" }, svg(icon("monitor")), el("span", { textContent: STATE_TEXT.stopped }));
-  const hud = el("div", { class: "hud", hidden: true });
-  const qualityLine = el("p", { class: "small mono" });
   const playerStats = el("span", { class: "player-stats mono", hidden: true });
   const fullscreen = el("button", { class: "btn player-fullscreen", type: "button" });
-  const diagnostic = el("button", { class: "btn sm", type: "button", textContent: "Copiar diagnóstico", title: "Copie logo após uma travadinha para registrar os últimos segundos.", disabled: true });
-  const diagnosticHelp = el("p", { class: "small muted" }, "Para pedir ajuda, informe a versão do seu app e peça também o diagnóstico de quem transmite. O relatório contém contadores e tempos, sem imagem ou som.");
-  const stateDetail = el("p", { class: "small muted", hidden: true });
-  const guidance = el("div", { class: "stack tight", hidden: true });
-  const explain = el("input", { type: "checkbox" });
-  const refreshGuidance = () => {
-    guidance.hidden = !explain.checked;
-    guidance.replaceChildren(...(explain.checked ? diagnosticGuidance(session?.getDiagnostics() ?? null, performance.now(), document.hidden).map(text => el("p", { class: "small muted" }, text)) : []));
-  };
-  explain.addEventListener("change", refreshGuidance);
-  const refresh = el("button", { class: "btn sm", type: "button", textContent: "Atualizar observações" });
-  refresh.addEventListener("click", refreshGuidance);
-  const closeHelp = el("button", { class: "btn sm", type: "button", textContent: "Fechar ajuda" });
-  const helpTitle = el("summary", { textContent: "Detalhes e ajuda" });
-  const diagnostics = el("details", { class: "watch-diagnostics" },
-    helpTitle,
-    el("div", { class: "watch-help-actions row" }, diagnostic, closeHelp),
-    el("div", { class: "stack tight mt" }, stateDetail,
-      el("p", { class: "small" }, "Use o volume para ajustar o som, M para silenciar e F para tela cheia. Se houver travadas ou ruído, copie o diagnóstico e envie a quem transmite."),
-      diagnosticHelp,
-      el("details", { class: "watch-technical" }, el("summary", {}, "Detalhes técnicos"), hud, qualityLine,
-      el("label", { class: "row" }, explain, "Mostrar observações do último intervalo"),
-      el("p", { class: "small muted" }, "Retrato ao abrir a ajuda ou escolher Atualizar observações; não acompanha a transmissão continuamente."), guidance, refresh)),
+  const diagnostic = el("button", { class: "btn primary", type: "button", title: "Copie logo após uma travadinha para registrar os últimos segundos.", disabled: true });
+  const diagnosticLabel = (text: string): void => diagnostic.replaceChildren(svg(icon("copy", "sm")), text);
+  diagnosticLabel("Copiar diagnóstico");
+  // Estado em palavra; o ponto só reforça a frase.
+  const health = el("p", { class: "watch-health" });
+  const setHealth = (ok: boolean, text: string): void => { health.dataset.state = ok ? "online" : "warn"; health.textContent = text; };
+  let frozenSince: Date | null = null;
+  const value = (): HTMLElement => el("dd", { class: "mono", textContent: "—" });
+  const resolutionValue = value(), framesValue = value(), receivedValue = value(), delayValue = value(), lostValue = value(), soundValue = value();
+  const statValues = [resolutionValue, framesValue, receivedValue, delayValue, lostValue];
+  delayValue.title = "Tempo de ida e volta da conexão (RTT)";
+  const section = (title: string, ...content: HTMLElement[]): HTMLElement => el("section", {}, el("h3", { class: "eyebrow", textContent: title }), ...content);
+  const rows = (...entries: [string, HTMLElement][]): HTMLElement => el("dl", {}, ...entries.flatMap(([label, dd]) => [el("dt", { textContent: label }), dd]));
+  const tips = el("div", { class: "watch-tips" });
+  const closeHelp = el("button", { class: "btn icon sm watch-help-close", type: "button" }, svg(icon("x", "sm")));
+  const diagnostics = el("details", { class: "watch-diagnostics glass" },
+    el("summary", { textContent: "Detalhes da live" }), closeHelp, health,
+    // Só o miolo rola: Copiar diagnóstico continua à vista quando o painel é baixo (teatro em 900 px).
+    el("div", { class: "watch-details-body" },
+      section("Imagem", rows(["Resolução", resolutionValue], ["Quadros", framesValue], ["Recebendo", receivedValue], ["Atraso", delayValue], ["Perdidos", lostValue])),
+      section("Som", rows(["Som", soundValue])),
+      section("Se algo der errado", tips)),
+    el("div", { class: "watch-help-actions" }, diagnostic, el("p", { class: "small muted" }, "Copia só números e versões. Cole no chat de quem vai ajudar.")),
   );
-  const info = el("button", { class: "btn", type: "button", title: "Ajuda" }, svg(icon("help")), el("span", { class: "control-label" }, "Ajuda"));
+  const info = el("button", { class: "btn watch-info", type: "button", title: "Detalhes da live (I)" }, svg(icon("info")), el("span", { class: "control-label" }, "Detalhes"));
   info.setAttribute("aria-expanded", "false");
   const syncHelp = (): void => {
     info.setAttribute("aria-expanded", String(diagnostics.open));
@@ -646,11 +672,11 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
         for (const other of host.querySelectorAll<HTMLDetailsElement>(".watch-diagnostics[open]")) {
           if (other !== diagnostics) other.open = false;
         }
-        host.append(diagnostics);
+        // Reanexar no mesmo lugar tiraria o foco do X quando o evento toggle chega depois do clique.
+        if (previous !== host) host.append(diagnostics);
         if (previous === options.helpHost && previous !== host && !previous.querySelector(".watch-diagnostics[open]")) previous.hidden = true;
         if (host === options.helpHost) { host.hidden = false; options.onHelpShown?.(); }
       }
-      refreshGuidance();
     } else {
       const host = diagnostics.parentElement;
       if (diagnostics.contains(document.activeElement)) info.focus();
@@ -685,9 +711,11 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   const pickerList = el("div", { class: "stack tight" });
   const picker = el("div", { class: "watch-alongside-picker glass", role: "group", hidden: true },
     el("div", { class: "row between" }, pickerTitle, el("span", { class: "small muted" }, "até 2 lives")), pickerList,
-    el("span", { class: "small muted" }, el("kbd", { class: "kbd" }, "L"), " abre e fecha esta lista"));
+    el("span", { class: "small muted" }, el("kbd", { class: "kbd" }, watchKey("alongside").toUpperCase()), " abre e fecha esta lista"));
+  const fullscreenHint = el("kbd", { class: "kbd" }, watchKey("fullscreen").toUpperCase());
+  const muteHint = el("kbd", { class: "kbd" }, watchKey("mute").toUpperCase());
   const shortcuts = el("span", { class: "watch-shortcuts", ariaHidden: "true" },
-    el("kbd", { class: "kbd" }, "F"), " tela cheia ", el("kbd", { class: "kbd" }, "M"), " som ", el("kbd", { class: "kbd" }, "Esc"), " sair");
+    fullscreenHint, " tela cheia ", muteHint, " som ", el("kbd", { class: "kbd" }, "Esc"), " sair");
   const controls = el("div", { class: "controls" },
     el("div", { class: "audio-ctl" }, mute, volume, level), playerStats, resolution, alongside, info, popout, fullscreen);
   const stage = el("div", { class: "stage" }, video, message);
@@ -699,7 +727,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   const syncFullscreen = (): void => {
     const active = stageFullscreen();
     const label = active ? "Sair da tela cheia" : "Tela cheia";
-    fullscreen.title = `${label} (F)`;
+    fullscreen.title = `${label} (${watchKey("fullscreen").toUpperCase()})`;
     fullscreen.ariaLabel = `${label}: ${displayName}`;
     fullscreen.replaceChildren(svg(icon(active ? "exitFullscreen" : "fullscreen")), el("span", { class: "control-label" }, label));
   };
@@ -713,30 +741,60 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   const portrait = el("div", { class: "watch-portrait", ariaHidden: "true" });
   const metadata = el("span", { class: "watch-metadata" });
   const spectators = el("span", { class: "watch-spectators mono" });
-  const who = el("div", { class: "who" }, portrait, title, metadata, badge, audioStatus);
+  const compactTime = el("span", { class: "watch-compact-time mono", hidden: true });
+  const who = el("div", { class: "who" }, portrait, title, metadata, badge, compactTime, audioStatus);
+  const compactAvatar = el("div");
+  const compactName = el("strong");
+  const compactMeta = el("span", { class: "muted" });
+  const compactBack = el("button", { class: "btn ghost sm", type: "button" }, "Voltar");
+  const compactFooter = el("div", { class: "watch-compact-footer", hidden: true }, compactAvatar,
+    el("div", {}, compactName, compactMeta), compactBack);
+  const compactExpand = el("button", { class: "btn watch-compact-action", type: "button", hidden: true,
+    title: "Expandir", ariaLabel: "Expandir" }, svg(icon("fullscreen")));
+  const compactClose = el("button", { class: "btn watch-compact-action", type: "button", hidden: true,
+    title: "Fechar player", ariaLabel: "Fechar player" }, svg(icon("x")));
+  compactBack.addEventListener("click", () => options.onExpand?.());
+  compactExpand.addEventListener("click", () => options.onExpand?.());
+  compactClose.addEventListener("click", () => leave.click());
+  if (options.onExpand) controls.append(compactExpand, compactClose);
   const playerTop = el("div", { class: "player-top" }, who, spectators);
   stage.append(playerTop, unlock, controls, picker, shortcuts);
   popout.setAttribute("data-main-window-only", "");
   mixChip.setAttribute("data-main-window-only", "");
   info.setAttribute("data-main-window-only", "");
-  popout.addEventListener("click", async () => {
-    if (!options.popout || !session || popout.disabled) return;
+  let openingMini: Promise<boolean> | undefined;
+  const openMini = (): Promise<boolean> => {
+    if (openingMini) return openingMini;
+    const open = options.popout;
+    if (!open || !session || endedAt !== undefined) return Promise.resolve(false);
+    if (stage.ownerDocument !== document) return Promise.resolve(true);
     const generation = ++detachGeneration;
     popout.disabled = true;
     actionError.hidden = true;
-    try {
+    openingMini = (async () => {
       if (stage.hasAttribute("data-window-fs")) await options.exitNativeFullscreen?.(stage);
-      if (generation !== detachGeneration || !session) return;
-      const handle = await options.popout(stage, displayName);
-      if (generation !== detachGeneration || !session) handle.close();
-      else detached = handle;
-    } catch (error) {
-      stateDetail.textContent = error instanceof Error ? error.message : "Não foi possível abrir o mini-player.";
-      stateDetail.hidden = false;
-      actionError.textContent = "Não foi possível abrir o mini-player. Tente novamente pelo botão Mini-player.";
-      actionError.hidden = false;
-    } finally { popout.disabled = false; }
-  });
+      if (generation !== detachGeneration || !session) return false;
+      const handle = await open(stage, displayName, () => { if (compact) options.onExpand?.(); });
+      if (generation !== detachGeneration || !session) {
+        handle.close();
+        return false;
+      }
+      detached = handle;
+      return true;
+    })().catch(error => {
+      if (generation === detachGeneration) {
+        setHealth(false, error instanceof Error ? error.message : "Não foi possível abrir o mini-player.");
+        actionError.textContent = "Não foi possível abrir o mini-player. Tente novamente pelo botão Mini-player.";
+        actionError.hidden = false;
+      }
+      return false;
+    }).finally(() => {
+      popout.disabled = false;
+      openingMini = undefined;
+    });
+    return openingMini;
+  };
+  popout.addEventListener("click", () => { void openMini(); });
   const selfNotice = banner("info", "Sua própria transmissão fica sempre sem som para evitar eco.");
   selfNotice.hidden = true;
 
@@ -755,6 +813,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
     audioStatus.textContent = selfView ? "Prévia sem som" : !audioPresent ? "Sem faixa de áudio"
       : outOfMix ? "Fora da mistura" : audioPref.volume === 0 ? "Volume zero"
         : audioPref.muted ? "Silenciado" : !allowed || autoplayBlocked ? "Ative o som com um clique" : "Som ativo";
+    soundValue.textContent = audioStatus.textContent === "Som ativo" ? "ligado" : audioStatus.textContent.toLowerCase();
     mixChip.hidden = mixGain === null;
     if (mixGain !== null) {
       const share = Math.round(mixGain * 100);
@@ -848,6 +907,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   const togglePicker = (): void => {
     if (!applied || !options.immersive) return;
     if (!picker.hidden) return closePicker(true);
+    picker.querySelector("kbd")!.textContent = watchKey("alongside").toUpperCase();
     pickerTitle.textContent = `Abrir ao lado de ${displayName}`;
     picker.ariaLabel = pickerTitle.textContent;
     const candidates = choices();
@@ -892,11 +952,11 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   diagnostic.addEventListener("click", async () => {
     if (!session) return;
     const activeSession = session;
-    const copied = await copyText(JSON.stringify(session.getDiagnostics(), null, 2));
+    const copied = await copyText(JSON.stringify({ ...session.getDiagnostics(), environment: environment() }, null, 2));
     if (session !== activeSession) return;
-    diagnostic.textContent = copied ? "Copiado" : "Não foi possível copiar";
+    diagnosticLabel(copied ? "Copiado" : "Não foi possível copiar");
     clearTimeout(diagnosticReset);
-    diagnosticReset = setTimeout(() => { diagnostic.textContent = "Copiar diagnóstico"; }, 2000);
+    diagnosticReset = setTimeout(() => diagnosticLabel("Copiar diagnóstico"), 2000);
   });
 
   fullscreen.addEventListener("click", () => {
@@ -913,6 +973,13 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
     const key = event.key.toLowerCase();
     if (event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey || !stage.isConnected || stage.closest("[hidden]")) return;
     const target = event.target;
+    if (compact && key === "escape" && !stageFullscreen() &&
+      !document.querySelector("dialog[open]") &&
+      !(target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)))) {
+      event.preventDefault();
+      leave.click();
+      return;
+    }
     if (applied) {
       if (key === "tab") revealControls();
       if (key === "escape") {
@@ -925,16 +992,17 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
         return;
       }
     }
-    if (key !== "f" && key !== "m" && (!applied || (key !== "i" && key !== "l"))) return;
+    const muteKey = watchKey("mute"), fullscreenKey = watchKey("fullscreen"), alongsideKey = watchKey("alongside");
+    if (key !== fullscreenKey && key !== muteKey && (!applied || (key !== "i" && key !== alongsideKey))) return;
     if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
     if (target instanceof HTMLElement && target.closest(".watch-panel") && !stage.parentElement?.contains(target)) return;
     revealControls();
-    if (key === "m") {
+    if (key === muteKey) {
       if (audioPresent) mute.click();
     } else if (key === "i") {
       closePicker(false);
       info.click();
-    } else if (key === "l") {
+    } else if (key === alongsideKey) {
       if (diagnostics.open) dismissHelp();
       togglePicker();
     } else if (video.videoWidth > 0 || stageFullscreen()) fullscreen.click();
@@ -953,15 +1021,33 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   const scheduleEndedLeave = (): void => {
     cancelEndedLeave();
     const current = session;
+    const delay = compact ? 5000 : options.endedLeaveMs ?? ENDED_LEAVE_MS;
     endedTimer = setTimeout(() => {
       endedTimer = undefined;
       if (session !== current || session === null) return;
       leave.click();
-    }, options.endedLeaveMs ?? ENDED_LEAVE_MS);
+    }, Math.max(0, (endedAt ?? Date.now()) + delay - Date.now()));
   };
+  const refreshCompactTime = (): void => {
+    const seconds = Math.max(0, Math.floor(Date.now() / 1000 - (liveSince ?? 0)));
+    const time = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+    const text = time.map((part, index) => index ? String(part).padStart(2, "0") : String(part)).join(":");
+    if (compactTime.textContent !== text) compactTime.textContent = text;
+  };
+  const syncCompactTime = (): void => {
+    const ticking = compact && liveSince !== undefined && panel.root.dataset.state === "playing";
+    compactTime.hidden = !ticking;
+    if (ticking) {
+      refreshCompactTime();
+      clock ??= setInterval(refreshCompactTime, 1000);
+    } else {
+      clearInterval(clock);
+      clock = undefined;
+    }
+  };
+  const endedText = (): string => compact ? `${displayName} encerrou a live` : STATE_TEXT.ended;
 
   const show = (state: WatchState, detail?: string): void => {
-    guidance.replaceChildren();
     diagnostic.disabled = session === null;
     const playing = state === "playing";
     if (state === "ended" || state === "error" || state === "stopped") {
@@ -974,23 +1060,36 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
     if (!playing) refreshResolution();
     revealControls();
     message.lastElementChild!.textContent = state === "error"
-      ? "Não foi possível assistir. Tente novamente ou copie o diagnóstico em Detalhes e ajuda."
+      ? "Não foi possível assistir. Tente novamente ou copie o diagnóstico em Detalhes da live."
       : reconnecting ? "Reconectando à transmissão… Aguarde a retomada."
-        : detail ?? STATE_TEXT[state];
-    stateDetail.textContent = detail ?? "";
-    stateDetail.hidden = !detail;
+        : state === "ended" ? endedText() : detail ?? STATE_TEXT[state];
     if (playing) hasPlayed = true;
     panel.root.dataset.state = state;
-    hud.hidden = !playing;
+    syncCompactTime();
     playerStats.hidden = !playing;
     badge.hidden = state === "stopped";
     badge.className = playing ? "badge live" : "badge";
     badge.textContent = playing ? "Ao vivo" : state === "connecting" ? reconnecting ? "Reconectando" : "Conectando" : state === "waiting" ? "Aguardando" : state === "error" ? "Falha na conexão" : "Encerrada";
+    frozenSince = null;
+    setHealth(playing, playing ? "Recebendo a imagem" : detail ?? badge.textContent);
     leave.hidden = state === "stopped";
     retry.hidden = state !== "error";
   };
+  const decimal = (value: number): string => value.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const formatStats = (s: WatchStats): string =>
-    `${s.width}×${s.height} · ${s.fps.toFixed(0)} FPS · ${s.mbps.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} Mbps${s.rttMs !== null ? ` · RTT ${s.rttMs.toFixed(0)} ms` : ""}`;
+    `${s.width}×${s.height} · ${s.fps.toFixed(0)} FPS · ${decimal(s.mbps)} Mbps${s.rttMs !== null ? ` · RTT ${s.rttMs.toFixed(0)} ms` : ""}`;
+  const showDetails = (s: WatchStats): void => {
+    resolutionValue.textContent = `${s.width} × ${s.height}`;
+    framesValue.textContent = `${s.fps.toFixed(0)} fps`;
+    receivedValue.textContent = `${decimal(s.mbps)} Mb/s`;
+    delayValue.textContent = s.rttMs === null ? "—" : `${s.rttMs.toFixed(0)} ms`;
+    lostValue.textContent = s.lossPct === null ? "—" : `${decimal(s.lossPct)} %`;
+    // Sem quadros novos a imagem está parada; a fonte parada também produz isso, por isso não se fala em causa.
+    if (s.fps >= 1) frozenSince = null;
+    else frozenSince ??= new Date();
+    setHealth(!frozenSince, frozenSince ? `Imagem travando desde ${frozenSince.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`
+      : soundValue.textContent === "ligado" ? "Tudo certo com a imagem e o som" : "Tudo certo com a imagem");
+  };
 
   const revealTitlebarFocus = (event: FocusEvent): void => {
     if (event.target instanceof Element && event.target.closest("#titlebar")) revealControls();
@@ -1035,10 +1134,38 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
     }
     syncLeave();
   };
-  const panel: WatchPanel & { setImmersive(active: boolean, channelName: string | undefined, live: FriendView["live"]): void } = {
+  const panel = {
+    openMini,
+    setCompact(active: boolean, name: string | undefined, live: FriendView["live"]): void {
+      const sinceChanged = liveSince !== live?.since;
+      liveSince = live?.since;
+      const meta = [name ? `# ${name}` : "", live?.title].filter(Boolean).join(" · ");
+      if (compactMeta.textContent !== meta) compactMeta.textContent = meta;
+      if (compact === active) {
+        if (sinceChanged) syncCompactTime();
+        return;
+      }
+      compact = active;
+      compactFooter.hidden = compactExpand.hidden = compactClose.hidden = !active;
+      if (compact) {
+        diagnostics.open = false;
+        syncHelp();
+      }
+      syncCompactTime();
+      if (endedAt !== undefined) {
+        message.lastElementChild!.textContent = endedText();
+        scheduleEndedLeave();
+      }
+    },
     setImmersive(active: boolean, name: string | undefined, live: FriendView["live"]) {
       immersive = active;
       channelName = name;
+      const fullscreenKey = watchKey("fullscreen").toUpperCase(), muteKey = watchKey("mute").toUpperCase();
+      if (fullscreenHint.textContent !== fullscreenKey) fullscreenHint.textContent = fullscreenKey;
+      if (muteHint.textContent !== muteKey) muteHint.textContent = muteKey;
+      alongside.title = `Assistir outra ao lado (${watchKey("alongside").toUpperCase()})`;
+      const fullscreenLabel = stageFullscreen() ? "Sair da tela cheia" : "Tela cheia";
+      fullscreen.title = `${fullscreenLabel} (${fullscreenKey})`;
       syncImmersive();
       syncLeave();
       if (!active) return;
@@ -1048,12 +1175,17 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
       if (spectators.textContent !== viewers) spectators.textContent = viewers;
     },
     getDiagnostics: () => session?.getDiagnostics() ?? null,
-    root: el("div", { class: "stack fade-in watch-panel" }, el("div", { class: "row between watch-panel-head" }, retry), selfNotice, stage, diagnostics),
+    root: el("div", { class: "stack fade-in watch-panel" }, el("div", { class: "row between watch-panel-head" }, retry), selfNotice, stage, diagnostics,
+      ...(options.onExpand ? [compactFooter] : [])),
     setMix(gain: number | null) { if (mixGain !== gain) { mixGain = gain; applyAudio(); } },
     watch(friend: WatchedFriend) {
       panel.stop();
       watchingUser = friend.username.toLowerCase();
       if (options.immersive) portrait.replaceChildren(avatar({ ...friend, id: friend.id ?? friend.username, avatar: friend.avatar ?? null }));
+      if (options.onExpand) {
+        compactAvatar.replaceChildren(avatar({ ...friend, id: friend.id ?? friend.username, avatar: friend.avatar ?? null }));
+        compactName.textContent = friend.displayName;
+      }
       title.textContent = friend.displayName;
       displayName = friend.displayName;
       panel.root.setAttribute("aria-label", `Transmissão de ${displayName}`);
@@ -1061,9 +1193,11 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
       syncFullscreen();
       leave.setAttribute("aria-label", `Sair da transmissão: ${displayName}`);
       diagnostic.setAttribute("aria-label", `Copiar diagnóstico: ${displayName}`);
-      info.setAttribute("aria-label", `Ajuda: ${displayName}`);
-      helpTitle.textContent = `Detalhes e ajuda · ${displayName}`;
-      closeHelp.setAttribute("aria-label", `Fechar ajuda: ${displayName}`);
+      info.setAttribute("aria-label", `Detalhes da live: ${displayName}`);
+      closeHelp.setAttribute("aria-label", `Fechar detalhes: ${displayName}`);
+      tips.replaceChildren(
+        el("p", {}, el("strong", { textContent: "Imagem travando" }), `Copie o diagnóstico e peça o de ${displayName}. Se continuar, a conexão de ${displayName} pode ter caído.`),
+        el("p", {}, el("strong", { textContent: "Sem som" }), "Confira se o som desta live está ligado e o volume do sistema."));
       selfView = options.preview === true || friend.username.toLowerCase() === client.session?.user.username.toLowerCase();
       selfNotice.hidden = !selfView;
       audioKey = `${AUDIO_KEY}.${encodeURIComponent(client.session?.user.id ?? "anonymous")}.${encodeURIComponent(friend.username.toLowerCase())}`;
@@ -1072,18 +1206,22 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
       session = new WatchSession(client, friend.username, video, {
         onState: (state, detail) => {
           // "waiting" (hello sem live após reconectar o socket) não cancela a saída pendente.
-          if (state === "ended") scheduleEndedLeave();
-          else if (state !== "waiting") cancelEndedLeave();
+          if (state === "ended") {
+            endedAt ??= Date.now();
+            scheduleEndedLeave();
+          } else if (endedAt !== undefined && state === "waiting") return;
+          else {
+            endedAt = undefined;
+            cancelEndedLeave();
+          }
           show(state, detail);
         },
         onAudio: setAudioPresent,
         onAutoplayBlocked: () => { autoplayBlocked = true; applyAudio(); },
         onStats: (stats) => {
-          hud.textContent = formatStats(stats);
-          playerStats.textContent = hud.textContent;
+          playerStats.textContent = formatStats(stats);
           if (applied) refreshResolution();
-          if (diagnostics.open) qualityLine.textContent = formatVideoQuality(session?.getQuality());
-          hud.title = `Último intervalo: perda ${stats.lossPct?.toFixed(2) ?? "—"}% · buffer de vídeo ${stats.jitterBufferMs?.toFixed(1) ?? "—"} ms`;
+          showDetails(stats);
         },
       }, { audio: !selfView, ...(friend.live?.destination ? { destination: friend.live.destination } : {}) });
       session.start();
@@ -1093,21 +1231,20 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
       diagnostics.open = false;
       syncHelp();
       actionError.hidden = true;
+      endedAt = undefined;
+      liveSince = undefined;
       cancelEndedLeave();
       detachGeneration++;
       detached?.close(); detached = null;
       clearTimeout(diagnosticReset);
-      diagnostic.textContent = "Copiar diagnóstico";
-      qualityLine.textContent = "";
+      diagnosticLabel("Copiar diagnóstico");
       session?.stop();
       session = null;
       audioPresent = false;
       autoplayBlocked = false;
       hasPlayed = false;
-      hud.textContent = "";
       playerStats.textContent = "";
-      guidance.replaceChildren();
-      hud.removeAttribute("title");
+      for (const dd of statValues) dd.textContent = "—";
       selfNotice.hidden = true;
       applyAudio();
       title.textContent = "Assistir";
@@ -1135,6 +1272,7 @@ export interface WatchLayout {
   getDiagnostics(): Array<ReturnType<WatchSession["getDiagnostics"]> | null>;
   root: HTMLElement;
   readonly count: number;
+  openMiniPlayer(): Promise<boolean>;
   actionLabel(username: string): string;
   setExpanded(expanded: boolean): void;
   updateDirectory(snapshot: Snapshot): void;
@@ -1146,6 +1284,7 @@ export interface WatchLayout {
 /** Duas conexões independentes; áudio, estatísticas e ciclo de vida pertencem a cada painel. */
 export function createWatchLayout(client: MadClient, options: WatchOptions & {
   onAdd?(): void;
+  onExpand?(): void;
   onBack?(destination: InviteDestination | null, friendId: string | undefined): void;
 } = {}): WatchLayout {
   let expanded = false;
@@ -1221,6 +1360,12 @@ export function createWatchLayout(client: MadClient, options: WatchOptions & {
     else syncMix();
     equal.setAttribute("aria-pressed", String(featured === null));
     hint.hidden = count < 2;
+    if (count === 2) {
+      const mixKey = watchKey("mix").toUpperCase();
+      const text = `Atalhos: D destaque, ${mixKey} som entre as duas, ${watchKey("mute").toUpperCase()} silenciar, ${watchKey("fullscreen").toUpperCase()} tela cheia.`;
+      if (hint.textContent !== text) hint.textContent = text;
+      mixToggle.title = `Mistura do som (${mixKey} alterna entre as duas)`;
+    }
     add.hidden = count === 0 || !options.onAdd;
     for (let index = 0; index < 2; index++) {
       slots[index]!.hidden = users[index] === null;
@@ -1235,7 +1380,9 @@ export function createWatchLayout(client: MadClient, options: WatchOptions & {
       panels[index]!.setMix(count === 2 ? (index === 0 ? mix : 100 - mix) / 100 : null);
       const channel = channelAt(index);
       const live = channel ? channel.live.find(friend => friend.username.toLowerCase() === users[index])?.live : friends[index]?.live;
-      panels[index]!.setImmersive(immersive && users[index] !== null, channel?.name ?? destinations[index]?.channelName, live ?? null);
+      const name = channel?.name ?? destinations[index]?.channelName;
+      panels[index]!.setImmersive(immersive && users[index] !== null, name, live ?? null);
+      if (options.onExpand) panels[index]!.setCompact(!expanded && users[index] !== null, name, live ?? friends[index]?.live ?? null);
     }
   };
   /** Sem destaque, a selecionada vira a maior; com destaque, as telas trocam de tamanho (mantém o ajuste arrastado). */
@@ -1333,14 +1480,15 @@ export function createWatchLayout(client: MadClient, options: WatchOptions & {
   });
   const onLayoutKey = (event: KeyboardEvent): void => {
     const key = event.key.toLowerCase();
-    if ((key !== "d" && key !== "s") || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
+    const mixKey = watchKey("mix");
+    if ((key !== "d" && key !== mixKey) || event.repeat || event.ctrlKey || event.metaKey || event.altKey ||
       !root.isConnected || root.closest("[hidden]") || document.fullscreenElement ||
       users.filter(Boolean).length !== 2 || (options.keyboardActive && !options.keyboardActive())) return;
     const target = event.target;
     if (target instanceof HTMLElement && target !== mixSlider && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
     if (target instanceof HTMLElement && target.closest(".watch-layout") && !root.contains(target)) return;
     event.preventDefault();
-    if (key === "s") toggleSolo();
+    if (key === mixKey) toggleSolo();
     else swapFeature();
   };
   document.addEventListener("keydown", onLayoutKey);
@@ -1362,6 +1510,7 @@ export function createWatchLayout(client: MadClient, options: WatchOptions & {
       onHelpShown: () => { helpHost.dataset.side = index === 1 && users.every(Boolean) ? "start" : "end"; },
       onMixChip: silent => silent ? setMix(index === 0 ? 100 : 0) : mixPopover.hidden ? openMix() : closeMix(true),
       ...(options.popout ? { popout: options.popout } : {}),
+      ...(options.onExpand ? { onExpand: options.onExpand } : {}),
       ...(options.toggleFullscreen ? { toggleFullscreen: options.toggleFullscreen } : {}),
       ...(options.exitNativeFullscreen ? { exitNativeFullscreen: options.exitNativeFullscreen } : {}),
       ...(options.preview !== undefined ? { preview: options.preview } : {}),
@@ -1409,6 +1558,10 @@ export function createWatchLayout(client: MadClient, options: WatchOptions & {
     getDiagnostics: () => panels.map(panel => panel.getDiagnostics()),
     root,
     get count() { return users.filter(Boolean).length; },
+    openMiniPlayer: () => {
+      const panel = panels[selected]!;
+      return users[selected] && panel.root.dataset.state !== "ended" ? panel.openMini() : Promise.resolve(true);
+    },
     actionLabel(username) {
       if (users.includes(username.toLowerCase())) return "Voltar à transmissão";
       const count = users.filter(Boolean).length;

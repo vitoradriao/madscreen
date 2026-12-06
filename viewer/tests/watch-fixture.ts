@@ -63,7 +63,8 @@ export function mountWatch(app: boolean, media: WatchMedia) {
     onWatch(friend, alongside) {
       if (view) {
         if (!alongside) select("watch");
-        view.watch(friend, alongside);
+        view.watch(friend);
+        if (alongside && layout.count === 2) select("watch");
       } else {
         layout.watch(friend);
         document.querySelector("main")!.replaceChildren(watching);
@@ -98,9 +99,14 @@ export function mountWatch(app: boolean, media: WatchMedia) {
   return {
     update,
     page: () => active,
+    beforeMinimize: () => layout.openMiniPlayer(),
     /** Volta ao diretório sem fechar as lives (no viewer web, como "Assistir outra"). */
-    showDirectory() {
-      if (view) return select("servers");
+    showDirectory(channelId = "geral") {
+      if (view) {
+        select("servers");
+        if (channelId !== "geral") directory.select({ ...geral, channelId, channelName: channelId });
+        return;
+      }
       directory.show();
       document.querySelector("main")!.replaceChildren(directory.root);
     },

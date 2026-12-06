@@ -39,6 +39,7 @@ export async function checkShareHistory(check:(ok:unknown,label:string)=>void,fl
   let view=createShareView();document.body.append(view.root);view.updateDirectory(directory);
     { const audience=view.root.querySelector<HTMLSelectElement>('select[aria-label="Canal da transmissão"]')!; audience.value="channel"; audience.dispatchEvent(new Event("change")); }
   const button=(text:string)=>[...view.root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent===text)!;
+  const go=()=>document.querySelector<HTMLButtonElement>(".pk-go")!;
   const recent=()=>[...document.querySelectorAll<HTMLButtonElement>(".pk-body button")].find(b=>b.textContent?.startsWith("game.exe ·"))!;
   try {
     button("Escolher janela ou tela").click();await flush();
@@ -46,10 +47,10 @@ export async function checkShareHistory(check:(ok:unknown,label:string)=>void,fl
     check(document.querySelector('[aria-label="Aplicativo sugerido"] .pk-title')?.textContent===windows[0].title,
       "Sugestão confirma HWND e instância na listagem elegível sem iniciar captura");
     recent().click();await flush();
-    check(starts.length===0&&view.root.textContent?.includes("Fonte privada do laboratório")
-      && view.root.querySelector('[aria-label="Taxa de quadros"] [aria-checked="true"]')?.textContent==="30 FPS","Recente restaura fonte/som/qualidade e aguarda consentimento explícito");
+    check(starts.length===0&&document.querySelector('.pk-card[aria-pressed="true"] .pk-title')?.textContent==="Fonte privada do laboratório"
+      && document.querySelector('.pk-side [aria-label="Taxa de quadros"] [aria-checked="true"]')?.textContent==="30 FPS","Recente marca a fonte, restaura som/qualidade no painel e aguarda Ir ao vivo");
     const prior=windows;windows=[{...windows[0],instance_id:"c".repeat(64)}];
-    button("Compartilhar").click();await flush();
+    go().click();await flush();
     check(starts.length===0&&view.root.textContent?.includes("fechada ou substituída"),"Janela reciclada entre seleção e início é recusada sem fallback para monitor");
     windows=prior;button("Tentar novamente").click();await flush();
     check(starts.length===1&&starts[0].source.kind==="verified_window"&&starts[0].source.instance_id===instanceId
@@ -79,11 +80,13 @@ export async function checkShareHistory(check:(ok:unknown,label:string)=>void,fl
     document.querySelector<HTMLButtonElement>(".pk-close")!.click();await flush();
     localStorage.setItem(key,JSON.stringify({version:1,apps:[preference]}));windows=prior;
     view.startInChannel(target);await flush();recent().click();await flush();
-    check(starts.length===2&&starts[1].height===720&&starts[1].fps===30,"Caminho rápido por canal inicia após clique explícito no recente com preferências revalidadas");
+    check(starts.length===1,"Recente pelo canal só marca a fonte");go().click();await flush();
+    check(starts.length===2&&starts[1].height===720&&starts[1].fps===30,"Caminho rápido por canal inicia após Ir ao vivo no recente com preferências revalidadas");
     outputBlocked=true;
     view.startInChannel(target);await flush();recent().click();await flush();
-    check(starts.length===2&&view.root.textContent?.includes("Resolução ajustada"),
-      "Preferência incompatível interrompe início rápido e apresenta alternativa antes de nova confirmação");
+    check(starts.length===2&&document.querySelector(".pk-side")?.textContent?.includes("Resolução ajustada"),
+      "Preferência incompatível mostra a alternativa no painel antes de Ir ao vivo, sem iniciar");
+    document.querySelector<HTMLButtonElement>(".pk-close")!.click();await flush();
     outputBlocked=false;
     windows=[];button("Trocar fonte ou som").click();await flush();
     check(recent().disabled&&!document.querySelector('[aria-label="Aplicativo sugerido"]'),
@@ -106,14 +109,14 @@ export async function checkShareHistory(check:(ok:unknown,label:string)=>void,fl
         if(useRecent){recent().click();await flush();}
         else{
           document.querySelector<HTMLButtonElement>(".pk-grid .pk-card")!.click();await flush();
-          [...view.root.querySelectorAll<HTMLButtonElement>('[aria-label="Resolução"] button')].find(b=>b.textContent?.startsWith("720p"))!.click();await flush();
-          [...view.root.querySelectorAll<HTMLButtonElement>('[aria-label="Taxa de quadros"] button')].find(b=>b.textContent==="30 FPS")!.click();await flush();
+          [...document.querySelectorAll<HTMLButtonElement>('.pk-side [aria-label="Resolução"] button')].find(b=>b.textContent?.startsWith("720p"))!.click();await flush();
+          [...document.querySelectorAll<HTMLButtonElement>('.pk-side [aria-label="Taxa de quadros"] button')].find(b=>b.textContent==="30 FPS")!.click();await flush();
         }
-        button("Compartilhar").click();await flush();interactionCounts.push(clicks);
+        go().click();await flush();interactionCounts.push(clicks);
       }finally{document.removeEventListener("click",count,true);view.dispose?.();}
     }
     check(interactionCounts[0]===5&&interactionCounts[1]===3&&starts.length===4,
-      "Jornada automatizada 720p/30: fluxo manual usa cinco cliques e recente três, ambos com confirmação explícita");
+      "Jornada automatizada 720p/30: fluxo manual usa cinco cliques e recente três, ambos confirmados em Ir ao vivo");
     view.root.remove();
     const secondApp="d".repeat(64),secondInstance="e".repeat(64);
     windows=[prior[0],{...prior[0],hwnd:789,app_id:secondApp,instance_id:secondInstance,selection_id:2,process:"second.exe",title:"Segundo aplicativo"}];
@@ -124,7 +127,7 @@ export async function checkShareHistory(check:(ok:unknown,label:string)=>void,fl
       check(starts.length===4,"Abrir perfis de executáveis diferentes não inicia captura");
       const cards=document.querySelectorAll<HTMLButtonElement>(".pk-grid .pk-card");
       check(cards[index].textContent?.includes(index===0?"sem som":"som da janela"),"Cartão da fonte informa modo de áudio salvo antes do clique");
-      cards[index].click();const source=await pending;
+      cards[index].click();await flush();go().click();const source=await pending;
       check(restored.appId===profiles[index].appId&&restored.height===profiles[index].height&&restored.fps===profiles[index].fps
         && source?.audio?.follow_window===(index===1)&&source?.audio?.system===false&&source.selectionId===index+1,
         "Escolha manual restaura perfil do app exato, conserva ticket e não amplia áudio para PC");
@@ -136,23 +139,23 @@ export async function checkShareHistory(check:(ok:unknown,label:string)=>void,fl
     (window as any).pickerSuggestionHtml=document.querySelector(".pk-overlay")!.outerHTML;
     document.querySelector<HTMLButtonElement>('.pk-close')!.click();await layoutPicker;
     const suggested=pickSource(undefined,{recent:profiles,onRecent:p=>{restored=p;}});await flush();
-    document.querySelector<HTMLButtonElement>('[aria-label="Aplicativo sugerido"] .pk-card')!.click();
+    document.querySelector<HTMLButtonElement>('[aria-label="Aplicativo sugerido"] .pk-card')!.click();await flush();go().click();
     const chosen=await suggested;
     check(restored.appId===appId&&restored.height===720&&chosen?.audio?.follow_window===false,
       "Sugestão usa o mesmo perfil e consentimento da seleção manual");
     const custom=[{...preference,audio:"custom" as const}];
     const customPending=pickSource(undefined,{recent:custom});await flush();
-    document.querySelector<HTMLButtonElement>(".pk-grid .pk-card")!.click();await flush();
+    document.querySelector<HTMLButtonElement>(".pk-grid .pk-card")!.click();await flush();go().click();await flush();
     check(!!document.querySelector(".pk-overlay")&&document.querySelector(".pk-body")?.textContent?.includes("não são reabertas automaticamente"),
       "Áudio customizado exige revisão, sem reusar PID nem abrir outra fonte silenciosamente");
     document.querySelector<HTMLInputElement>('.pk-audio input')!.click();
-    document.querySelector<HTMLButtonElement>(".pk-grid .pk-card")!.click();
+    go().click();
     const reviewed=await customPending;
     check(reviewed?.audio?.system!==true&&!(reviewed?.audio?.apps.length),"Revisão customizada só usa som explicitamente escolhido no painel");
     view=createShareView();document.body.append(view.root);view.updateDirectory(directory);
     { const audience=view.root.querySelector<HTMLSelectElement>('select[aria-label="Canal da transmissão"]')!; audience.value="channel"; audience.dispatchEvent(new Event("change")); }
     button("Escolher janela ou tela").click();await flush();recent().click();await flush();
-    listDenied=true;button("Compartilhar").click();await flush();
+    listDenied=true;go().click();await flush();
     check(starts.length===4&&view.root.textContent?.includes("Permissão de janela indisponível"),"Permissão perdida após seleção falha sem captura ou fallback");
     listDenied=false;
     let release!:()=>void;listGate=new Promise<void>(resolve=>{release=resolve;});

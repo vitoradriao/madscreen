@@ -6,8 +6,8 @@
 
 ## Estrutura
 - Vídeo em tela inteira dentro da janela.
-- Em cima (glass): voltar `# geral`, quem transmite (avatar, nome, jogo, AO VIVO, tempo), espectadores à direita, controles da janela.
-- Embaixo: pílula de controles (glass, 56 px): volume, Auto · 1080p, Assistir outra ao lado, Detalhes (i), tela cheia. Dicas de teclado à direita.
+- Em cima (glass): voltar `# geral`, quem transmite (avatar, nome, jogo, selo "Ao vivo", tempo), espectadores à direita, controles da janela. Um só "voltar" (este); resolução, fps e Mb/s ficam em Detalhes (09), não na barra (v3.1).
+- Embaixo: pílula de controles (glass, 56 px): volume, qualidade ("Auto", com a resolução atual ao lado), Assistir outra ao lado, Detalhes (i), tela cheia. Dicas de teclado à direita.
 - Popover "Abrir ao lado de Bruno": lista curta das outras lives do canal, "até 2 lives", tecla L.
 
 ## Estados
@@ -16,7 +16,7 @@
 - Som bloqueado pelo sistema: aviso central "Clique para ouvir".
 
 ## Teclado
-M som · F tela cheia · L abrir ao lado · I detalhes · Esc sair. Tab mostra os controles.
+M som, F tela cheia, L abrir ao lado, I detalhes, Esc sair. Tab mostra os controles.
 
 ## Texto
 "Assistir outra ao lado", "Abrir ao lado de Bruno".

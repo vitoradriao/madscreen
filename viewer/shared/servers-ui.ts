@@ -95,6 +95,13 @@ export function createServers(client: MadClient, options: ServerOptions) {
   const serverRail = el("aside", { class: "directory-rail" });
   const topbar = el("header", { class: "channel-topbar" });
   const root = el("section", { class: "stack server-view" }, connection, alerts, operationStatus, el("div", { class: "server-workspace" }, serverRail, navigation, topbar, content, pageHost));
+  const skip = el("button", { type: "button", class: "skip-lives btn", textContent: "Pular para as lives" });
+  skip.addEventListener("click", () => {
+    const firstWatch = content.querySelector<HTMLElement>('[data-focuskey^="watch-"]:not([disabled])');
+    if (activePage === "servers") (firstWatch ?? content).focus();
+    else pageHost.focus();
+  });
+  root.prepend(skip);
   const friends = createFriends(client, { onWatch: options.onWatch, ...(options.onDirectShare ? { onShare: options.onDirectShare } : {}), onSnapshot: next => { snapshot = next; options.onSnapshot?.(next); render(); } });
   let menuFrame = 0;
   const menuObserver = new ResizeObserver(queueMenuLayout);
@@ -241,7 +248,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
     try { localStorage.setItem(storageKey, JSON.stringify({ serverId, channelId })); } catch { /* Sem armazenamento. */ }
   }
 
-  function ask(title: string, initial?: string, detail?: string, label = "Nome"): Promise<string | null> {
+  function ask(title: string, initial?: string, detail?: string, label = "Nome", requiredName?: string): Promise<string | null> {
     return new Promise(resolve => {
       const openerKey = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.focuskey : undefined;
       // O menu que abriu o diálogo some enquanto ele está aberto e volta depois, com o foco na mesma ação.
@@ -273,8 +280,9 @@ export function createServers(client: MadClient, options: ServerOptions) {
       const form = el("form", { class: "stack" }, caption, description, inputField, input ? validation : null, el("div", { class: "row" }, cancel, save));
       form.addEventListener("submit", event => {
         event.preventDefault();
-        if (input && !input.value.trim()) {
-          validation.textContent = "Digite um nome que não contenha apenas espaços.";
+        if (input && (!input.value.trim() || (requiredName !== undefined && input.value.trim() !== requiredName))) {
+          validation.textContent = requiredName === undefined ? "Digite um nome que não contenha apenas espaços."
+            : `Digite ${requiredName} para confirmar.`;
           input.setCustomValidity(validation.textContent);
           input.setAttribute("aria-invalid", "true");
           input.reportValidity();
@@ -653,7 +661,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
       }));
       if (channel && server.channels.length > 1) {
         const remove = menuButton("Apagar canal", "Apagar canal e encerrar suas transmissões", "channel-remove", () => {
-          void ask("Apagar canal?", undefined, `O canal ${channel.name} será removido e suas transmissões serão encerradas.`).then(ok => { if (ok) void run(() => client.removeChannel(server.id, channel.id)); });
+          void ask("Apagar canal?", "", `O canal ${channel.name} será removido e suas transmissões serão encerradas.`, `Digite ${channel.name}`, channel.name).then(ok => { if (ok) void run(() => client.removeChannel(server.id, channel.id)); });
         });
         remove.classList.add("destructive");
         items.append(el("hr", { class: "menu-sep" }), remove);
@@ -679,7 +687,8 @@ export function createServers(client: MadClient, options: ServerOptions) {
       create.classList.add("ghost");
       content.append(el("div", { class: "empty-main empty-start" }, svg(icon("users")),
         el("h2", {}, "Você ainda não está em nenhum servidor"),
-        el("p", { class: "small", textContent: "Cole o convite que um amigo mandou para entrar no servidor dele, ou crie o seu e chame a turma." }),
+        el("ol", { class: "first-use-steps" }, el("li", {}, "Peça um convite a um amigo ou crie seu servidor."),
+          el("li", {}, "Entre em um canal."), el("li", {}, "Assista a uma live ou compartilhe sua tela.")),
         joinWidget("empty-join"), create));
     } else {
       const target: InviteDestination = { serverId: server.id, serverName: server.name, channelId: channel.id, channelName: channel.name };
@@ -734,7 +743,9 @@ export function createServers(client: MadClient, options: ServerOptions) {
         rename?.classList.add("ghost");
         main.append(el("div", { class: "empty-main empty-start channel-empty" }, svg(icon("userPlus")),
           el("h2", {}, "Chame seus amigos para cá"),
-          el("p", { class: "small", textContent: `${server.name} é o seu servidor. Mande o convite para quem vai assistir às suas lives e transmitir junto com você.` }),
+          el("p", { class: "small", textContent: `${server.name} é o seu servidor.` }),
+          el("ol", { class: "first-use-steps" }, el("li", {}, "Copie o convite do canal."),
+            el("li", {}, "Envie o link aos amigos."), el("li", {}, "Quando entrarem, compartilhe sua tela.")),
           el("div", { class: "row empty-actions" }, inviteNow, shareAlone, rename)));
       } else if (!featured) {
         const shareFirst = options.onShare ? makeShare("empty-share") : null;
@@ -851,7 +862,7 @@ export function createServers(client: MadClient, options: ServerOptions) {
       if (server.role === "owner") serverMenu.items.append(el("hr", { class: "menu-sep" }));
       if (server.role !== "owner") serverMenu.items.append(leaveServer);
       if (server.role === "owner") {
-        const remove = menuButton("Apagar servidor", "Apagar servidor", "server-remove", () => { void ask("Apagar servidor?", undefined, "Todos os canais, convites e transmissões deste servidor serão encerrados.").then(ok => { if (ok) void run(() => client.removeServer(server.id)); }); });
+        const remove = menuButton("Apagar servidor", "Apagar servidor", "server-remove", () => { void ask("Apagar servidor?", "", "Todos os canais, convites e transmissões deste servidor serão encerrados.", `Digite ${server.name}`, server.name).then(ok => { if (ok) void run(() => client.removeServer(server.id)); }); });
         remove.classList.add("destructive");
         serverMenu.items.append(remove);
       }

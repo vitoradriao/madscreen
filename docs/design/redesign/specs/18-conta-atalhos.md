@@ -7,7 +7,7 @@
 ## Estrutura
 - Durante a sua live: banner do sistema (só no Linux Wayland com portal), três atalhos com teclas editáveis e estado (Registrado, Em uso por outro app, Recusado no sistema, Indisponível nesta sessão).
 - Assistindo: M, F, S, L, sempre disponíveis com a janela em foco.
-- Nota com os outros casos (Windows, X11, Wayland sem portal).
+- Nota com os outros casos (Windows, X11, Wayland sem portal). Um aviso só por tela, no topo da lista; teclas em Geist Mono (v3.1).
 
 ## Estados
 - Conflito: borda 2 px em `text` na tecla, ponto `warn` e frase.

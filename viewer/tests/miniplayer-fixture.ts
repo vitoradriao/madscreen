@@ -11,17 +11,23 @@ export async function checkMiniPlayer(check: (ok: unknown, label: string) => voi
   const video = document.createElement("video");
   const stream = document.createElement("canvas").captureStream(1);
   video.srcObject = stream; video.muted = true; video.volume = 0.37;
-  stage.append(video); document.body.append(stage);
+  const audio = document.createElement("div"); audio.className = "audio-ctl";
+  const mute = document.createElement("button"); mute.textContent = "Som";
+  let mutedClicks = 0; mute.addEventListener("click", () => { mutedClicks++; });
+  audio.append(mute);
+  stage.append(video, audio); document.body.append(stage);
   let popupClosed = false;
   let listeners: Array<{ event: string; handler: (event: {payload:string}) => void }> = [];
   let calls: Array<{ command: string; args: Record<string,unknown> }> = [];
   let token = "";
   let failShow = false;
+  let failTop = false;
   const host: MiniPlayerHost = {
     invoke: async <T>(command: string, args: Record<string, unknown>) => {
       calls.push({command,args});
       if (command === "prepare_miniplayer") { token = String(args.token); popupClosed = false; }
       if (args.action === "show" && failShow) throw Error("falha de janela simulada");
+      if (args.action === "top" && failTop) throw Error("fixação recusada pelo compositor");
       if (args.action === "close" || args.action === "return") popupClosed = true;
       return undefined as T;
     },
@@ -47,18 +53,18 @@ export async function checkMiniPlayer(check: (ok: unknown, label: string) => voi
     let duplicateRejected = false;
     try { await openMiniPlayerWithHost(stage,"Outra",host); } catch { duplicateRejected = true; }
     check(duplicateRejected, "Segundo mini-player é recusado sem criar assinatura adicional");
-    const top=iframe.contentDocument!.querySelector<HTMLButtonElement>('[aria-label="Sempre no topo"]')!;
-    check(top.textContent==='Fixado', "Mini-player mostra o estado de fixação antes da interação");
+    const toolbar=iframe.contentDocument!.querySelector(".mini-toolbar")!;
+    const top=toolbar.querySelector<HTMLButtonElement>("[aria-pressed]")!;
+    check(top.textContent==="Fixar" && top.getAttribute("aria-pressed")==="true", "Fixar só indica ativo após confirmação do host");
     top.click(); await flush();
-    check(top.textContent==='Fixar no topo', "Mini-player confirma visualmente que deixou de ficar fixado");
     check(top.getAttribute("aria-pressed")==="false" && calls.at(-1)?.args.action==="top", "Sempre no topo só muda estado após confirmação nativa");
-    const hide=[...iframe.contentDocument!.querySelectorAll("button")].find(b=>b.textContent==="Controles")!;
-    hide.click();
-    check(stage.classList.contains("mini-hidden"), "Controle permite ocultar barra sem remover os controles do DOM");
+    check(mute.parentElement===toolbar, "O mini-player reaproveita o botão de som");
+    mute.click();
+    check(mutedClicks===1, "O som usa o mesmo controle da transmissão");
     listeners[0].handler({payload:"token-antigo"});
     check(video.ownerDocument===iframe.contentDocument, "Evento de janela antiga não fecha mini-player atual");
     listeners[0].handler({payload:token}); await flush();
-    check(video.ownerDocument===document && video.srcObject===stream && !stage.classList.contains("mini-hidden")
+    check(video.ownerDocument===document && video.srcObject===stream && mute.parentElement===audio
       && stage.getAttribute("style")==="height:240px" && listeners.length===0, "Fechar nativo retorna palco e limpa estado/assinaturas de eventos");
     const count=calls.length;handle.close();
     check(calls.length===count, "Limpeza repetida é idempotente");
@@ -81,6 +87,12 @@ export async function checkMiniPlayer(check: (ok: unknown, label: string) => voi
       && stage.querySelector("video")===video && video.muted && video.volume===0.37
       && listeners.length===0, "Troca de documento recupera vídeo e sessão sem deixar mini-player reservado");
     handle.close();
+    failTop=true;
+    handle=await openMiniPlayerWithHost(stage,"Compositor sem fixação",host); await flush();
+    const unsupported=iframe.contentDocument!.querySelector(".mini-toolbar")!;
+    check(unsupported.querySelector<HTMLButtonElement>("[aria-pressed]")!.hidden
+      && !unsupported.querySelector<HTMLElement>(".mini-top-hint")!.hidden, "Compositor sem fixação esconde Fixar e explica o motivo");
+    handle.close();failTop=false;
     failShow=true;
     let failed=false;try { await openMiniPlayerWithHost(stage,"Falha",host); } catch { failed=true; }
     check(failed && stage.ownerDocument===document && listeners.length===0, "Falha de exibição restaura palco e permite nova tentativa");

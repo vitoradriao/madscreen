@@ -12,12 +12,15 @@ export type UpdateResource = Pick<Update, "version" | "currentVersion" | "close"
 export interface UpdateBackend {
   check(): Promise<UpdateResource | null>;
   prepareInstall(): Promise<void>;
+  packageType?(): Promise<"deb" | "rpm" | "manual" | null>;
 }
 
 export type UpdateStatus =
   | { kind: "idle" }
   | { kind: "checking"; manual: boolean }
   | { kind: "current"; manual: boolean }
+  | { kind: "system-package"; packageType: "deb" | "rpm" | "manual" }
+  | { kind: "scheduled"; version: string }
   | { kind: "available"; version: string; currentVersion: string }
   | { kind: "downloading"; version: string; percent: number | null; megabytes: number }
   | { kind: "installing"; version: string }
@@ -25,6 +28,10 @@ export type UpdateStatus =
 
 export interface UpdateController {
   readonly status: UpdateStatus;
+  readonly live: boolean;
+  setLive(active: boolean): void;
+  scheduleInstall(): void;
+  cancelInstall(): void;
   /** Consulta o manifesto. Não baixa nem instala; não afeta a transmissão. */
   check(manual?: boolean): Promise<void>;
   /** Baixa (validado pelo plugin), prepara o encerramento do sidecar e instala reiniciando o app. */
@@ -40,6 +47,7 @@ function isStaleResource(error: unknown): boolean {
 }
 
 const tauriBackend: UpdateBackend = {
+  packageType: () => invoke<"deb" | "rpm" | "manual" | null>("update_package"),
   check: async () => (await import("@tauri-apps/plugin-updater")).check({ timeout: 30_000 }),
   prepareInstall: () => invoke<void>("prepare_update_install"),
 };
@@ -60,6 +68,7 @@ export function createUpdateController(backend: UpdateBackend = tauriBackend, ti
   let checking: Promise<void> | null = null;
   let timer: unknown = null;
   let disposed = false;
+  let live = false;
   const listeners = new Set<(status: UpdateStatus) => void>();
 
   const set = (next: UpdateStatus): void => {
@@ -84,12 +93,18 @@ export function createUpdateController(backend: UpdateBackend = tauriBackend, ti
   };
 
   async function check(manual = false): Promise<void> {
-    if (disposed || busy()) return;
+    if (disposed || busy() || status.kind === "scheduled") return;
     if (checking) return checking;
     // Uma consulta automática não apaga um aviso já visível enquanto roda.
     if (manual || status.kind !== "available") set({ kind: "checking", manual });
     checking = (async () => {
       try {
+        const packageType = await backend.packageType?.();
+        if (disposed) return;
+        if (packageType) {
+          set({ kind: "system-package", packageType });
+          return;
+        }
         const found = await backend.check();
         if (disposed) { await found?.close(); return; }
         // Download/instalação em curso usa o recurso atual: não o troque nem o feche agora.
@@ -118,7 +133,7 @@ export function createUpdateController(backend: UpdateBackend = tauriBackend, ti
     return checking;
   }
 
-  async function install(retryStale = true): Promise<void> {
+  async function install(retryStale = true, waitForIdle = false): Promise<void> {
     const update = resource;
     if (disposed || !update || busy()) return;
     let received = 0;
@@ -136,6 +151,10 @@ export function createUpdateController(backend: UpdateBackend = tauriBackend, ti
         if (disposed) return;
         downloaded = update;
       }
+      if (waitForIdle && live) {
+        set({ kind: "scheduled", version: update.version });
+        return;
+      }
       // Download já validado pelo plugin (assinatura e versão). Falha de preparação impede a instalação.
       await backend.prepareInstall();
       if (disposed) return;
@@ -143,7 +162,7 @@ export function createUpdateController(backend: UpdateBackend = tauriBackend, ti
       await update.install({ restartAfterInstall: true });
     } catch (error) {
       // O recurso do plugin pode ter sido descartado no lado nativo: consulta de novo e tenta uma vez.
-      if (retryStale && isStaleResource(error) && await renew()) return install(false);
+      if (retryStale && isStaleResource(error) && await renew()) return install(false, waitForIdle);
       set({ kind: "error", stage: "install", message: errorText(error), version: update.version, manual: true });
     }
   }
@@ -164,6 +183,21 @@ export function createUpdateController(backend: UpdateBackend = tauriBackend, ti
 
   return {
     get status() { return status; },
+    get live() { return live; },
+    setLive(active) {
+      if (active === live) return;
+      live = active;
+      if (!live && status.kind === "scheduled") void install(true, true);
+      else set(status);
+    },
+    scheduleInstall() {
+      if (!resource || busy() || checking) return;
+      if (live) set({ kind: "scheduled", version: resource.version });
+      else void install(true, true);
+    },
+    cancelInstall() {
+      if (resource && status.kind === "scheduled") set({ kind: "available", version: resource.version, currentVersion: resource.currentVersion });
+    },
     check,
     install,
     subscribe(listener) {

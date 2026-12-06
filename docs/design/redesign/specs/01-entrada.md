@@ -6,7 +6,7 @@
 
 ## Estrutura
 - Barra de título própria em cima (36 px).
-- À esquerda: marca, `display` 44 px, frase de apoio em `text-2` e uma ilustração com três miniaturas de exemplo ("Assim fica o seu servidor"). Sem dado real de ninguém antes do login.
+- À esquerda: marca, `display` (29 px, quebra equilibrada), frase de apoio em `text-2` e uma ilustração com três miniaturas de exemplo ("Assim fica o seu servidor"). Sem dado real de ninguém antes do login.
 - À direita: cartão de 460 px em `surface-1`, `r-2xl`, borda `border`: título, campo Convite (opcional), confirmação do convite (avatar de quem convidou, servidor, membros, validade), botão principal, nota sobre o Discord, divisor "ou" e link Entrar sem Discord.
 - Fundo: prévia ambiente desfocada (`blur-ambient`) a 30 % com véu de `bg`.
 

@@ -100,32 +100,20 @@
 .settings-switch:checked::after { left: 19px; background: var(--accent-fg); }
 .settings-switch:disabled { opacity: var(--disabled); cursor: default; }
 .share-view .view-head > .btn { flex: none; }
-.share-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: var(--sp-5); align-items: start; }
-.share-main { display: grid; gap: var(--sp-3); min-width: 0; }
-.share-stage { min-width: 0; }
-.share-stage .share-preview, .share-stage-empty { aspect-ratio: 16 / 9; border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; background: var(--video-bg); }
-.share-stage-empty { display: grid; place-content: center; gap: var(--sp-2); padding: var(--sp-5); text-align: center; color: var(--on-video); }
-.share-stage-empty strong { color: var(--text); }
-.share-preview:not([hidden]) + .share-stage-empty { display: none; }
-.share-live-actions { flex-wrap: wrap; gap: var(--sp-2); }
 .share-side.steps { max-width: none; padding: var(--sp-5); gap: 0; align-content: start; }
 .share-side .step { padding: var(--sp-4) 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; }
 .share-side .step:first-child { border-top: 0; padding-top: 0; }
 .share-side .options, .share-side .res-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .share-side .share-actions { border-top: 1px solid var(--border); padding-top: var(--sp-4); }
 .share-side .share-actions.active { position: static; background: transparent; border: 0; border-top: 1px solid var(--border); border-radius: 0; padding: var(--sp-4) 0 0; }
-.share-side .share-apply .btn { justify-content: center; height: var(--control-h-lg); }
-@media (max-width: 1100px) { .share-layout { grid-template-columns: minmax(0, 1fr); } }
 .share-step { padding: var(--sp-4) var(--sp-5); }
 .share-step .body > .btn { justify-self: start; }
 .share-source { font-size: var(--fs-md); font-weight: 600; }
 .share-quality { border: 0; padding: 0; }
-.share-quality > summary { display: none; }
 .share-quality > .mt { margin: 0; }
 .share-actions.active { padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); }
 .share-view .share-diagnostics { max-width: none; border: 1px solid var(--border); background: var(--surface-1); }
 .res-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.watch-compact { width: min(340px, calc(100vw - var(--sp-6))); padding: var(--sp-2); }
 .watch-view .watch-panel { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; gap: var(--sp-2); }
 .watch-view .watch-panel > .stage { grid-row: 2; min-width: 0; }
 .watch-view .watch-panel > .banner:not([hidden]) { grid-column: 1 / -1; grid-row: 2; z-index: 3; align-self: start; margin: var(--sp-3); }
@@ -165,27 +153,40 @@
 .watch-layout { position: relative; }
 .watch-toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
 .watch-selector { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.watch-help-host { position: absolute; inset: 0 0 0 auto; width: min(360px, 100%); z-index: 12; }
+.watch-help-host { position: absolute; inset: 0 0 0 auto; width: min(352px, 100%); z-index: 12; }
 .watch-diagnostics:not([open]) { display: none; }
+/* Detalhes da live: vidro sobre o vídeo, sem empurrar a página. */
 .watch-layout .watch-help-host > .watch-diagnostics[open],
 .watch-panel > .watch-diagnostics[open], .stage > .watch-diagnostics[open] {
-  display: block; padding: var(--sp-4); border: 1px solid var(--border-strong); border-radius: var(--r-md); background: var(--bg-sidebar); max-height: 100%; overflow: auto; color: var(--text);
+  position: relative; display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-5);
+  border: 1px solid var(--border-strong); border-radius: var(--r-lg); max-height: 100%; overflow: hidden; color: var(--text);
 }
+/* O conteúdo do details fica num slot próprio; ele vira a coluna para o miolo rolar e o botão ficar embaixo. */
+.watch-diagnostics[open]::details-content { display: flex; flex-direction: column; gap: var(--sp-4); flex: 1 1 auto; min-height: 0; }
+.watch-details-body { display: flex; flex-direction: column; gap: var(--sp-4); flex: 1 1 auto; min-height: 0; overflow: auto;
+  /* A barra de rolagem fica no respiro do painel, sem cobrir os valores alinhados à direita. */
+  margin-right: calc(var(--sp-3) * -1); padding-right: var(--sp-3); scrollbar-width: thin; }
 .watch-layout .watch-help-host > .watch-diagnostics[open] { height: 100%; }
-.watch-panel > .watch-diagnostics[open], .stage > .watch-diagnostics[open] { position: absolute; inset: 0 0 0 auto; width: min(360px, 100%); z-index: 12; }
-.watch-diagnostics > summary { font-size: var(--fs-lg); font-weight: 600; }
-.watch-help-actions { margin-top: var(--sp-3); flex-wrap: wrap; }
-.watch-technical { border-top: 1px solid var(--border); padding-top: var(--sp-3); }
-.watch-technical > :not(summary) { margin-top: var(--sp-3); }
+.watch-panel > .watch-diagnostics[open], .stage > .watch-diagnostics[open] { position: absolute; inset: 0 0 0 auto; width: min(352px, 100%); z-index: 12; }
+.watch-diagnostics > summary { list-style: none; margin-right: var(--sp-7); font-size: var(--fs-lg); font-weight: 600; color: var(--text); }
+.watch-diagnostics > summary::-webkit-details-marker { display: none; }
+.watch-help-close { position: absolute; top: var(--sp-4); right: var(--sp-4); }
+.watch-health { display: flex; align-items: center; gap: var(--sp-2); margin: 0; font-weight: 500; }
+.watch-health::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--online); }
+.watch-health[data-state="warn"]::before { background: var(--warn); }
+.watch-diagnostics h3 { margin: 0 0 var(--sp-2); }
+.watch-diagnostics section + section { padding-top: var(--sp-4); border-top: 1px solid var(--border); }
+.watch-diagnostics dl { display: grid; grid-template-columns: auto 1fr; gap: var(--sp-2) var(--sp-3); margin: 0; }
+.watch-diagnostics dt { color: var(--text-2); }
+.watch-diagnostics dd { margin: 0; text-align: right; }
+.watch-tips p { display: grid; gap: var(--sp-1); margin: 0 0 var(--sp-3); color: var(--text-2); }
+.watch-tips strong { color: var(--text); }
+.watch-help-actions { display: grid; gap: var(--sp-2); flex: none; }
+.watch-help-actions > p { margin: 0; }
 .watch-action-error { position: absolute; z-index: 4; inset: auto var(--sp-4) 72px; padding: var(--sp-3); background: var(--overlay); color: var(--on-video); border: 1px solid var(--border-strong); border-radius: var(--r-sm); }
-.watch-compact-head { justify-content: space-between; flex-wrap: wrap; gap: var(--sp-1); }
+
 .watch-compact .watch-toolbar { display: none; }
-.watch-compact.collapsed .watch-layout { gap: 0; }
-.watch-compact.collapsed .watch-grid, .watch-compact.collapsed .watch-layout-actions, .watch-compact.collapsed .watch-layout > p { display: none; }
-.watch-compact.collapsed .watch-toolbar { display: flex; }
-.watch-compact.collapsed .watch-selector { padding: var(--sp-1) var(--sp-2); min-height: var(--control-h-sm); }
-.settings-panel { min-width: 0; }
-.settings-view .settings-panel > .card { padding: var(--sp-5); border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface-1); }
+
 @media (min-width: 680px) and (max-height: 620px) {
   .watch-layout .watch-grid.split { grid-template-columns: minmax(0, var(--split-a, 1fr)) var(--sp-4) minmax(0, var(--split-b, 1fr)); grid-template-rows: minmax(0, 1fr); }
   .watch-layout .watch-divider:not([hidden]) { cursor: col-resize; }
@@ -227,12 +228,11 @@
 .player-top .who h2 { flex: 0 1 auto; }
 .player-top .who > .badge { flex: none; }
 .player-top .who > span:not(.badge) { flex: 0 1000 auto; min-width: 0; }
-.watch-compact .player-top .who > span:not(.badge) { display: none; }
 /* A ajuda cobre só a área das telas: a barra de troca e destaque continua acessível. */
 .watch-grid { position: relative; }
 .watch-help-host[data-side="start"] { inset: 0 auto 0 0; }
 /* Em tela cheia, a ajuda flutua entre o nome e os controles, sem esconder Sair nem a saída da tela cheia. */
-.stage > .watch-diagnostics[open] { inset: 64px var(--sp-4) 72px auto; width: min(360px, calc(100% - var(--sp-4) * 2)); max-height: none; box-shadow: var(--shadow-floating); }
+.stage > .watch-diagnostics[open] { inset: 64px var(--sp-4) 72px auto; width: min(352px, calc(100% - var(--sp-4) * 2)); max-height: none; box-shadow: var(--shadow-floating); }
 .stage { container-type: inline-size; }
 @container (max-width: 620px) {
   .stage .player-stats, .stage .controls .control-label { display: none; }
@@ -284,7 +284,13 @@
 .watch-immersive-stage .player-top .watch-spectators { margin-left: auto; align-items: center; padding-inline: var(--sp-4); }
 .watch-immersive-stage .controls > .btn:not(.watch-alongside) .control-label { display: none; }
 .watch-immersive-stage .controls > .btn:not(.watch-alongside):not(:hover) { background: transparent; border-color: transparent; color: var(--text); }
+/* O i fica preenchido enquanto os detalhes estão abertos. */
+.stage .controls > .btn.watch-info[aria-expanded="true"] { background: var(--surface-3); border-color: var(--border-strong); color: var(--text); }
 .watch-immersive .watch-help-host { inset: calc(var(--control-h-lg) + var(--sp-4) * 2) var(--sp-4) calc(var(--sp-5) + var(--control-h-lg) + var(--sp-3)) auto; }
+/* No teatro a grade inclui a linha de estatísticas abaixo do vídeo: o painel mede pelo palco de 70dvh e para acima da pílula. */
+.watch-layout.watch-immersive:not(:has(.watch-immersive-stage[data-window-fs], .popout-placeholder)) .watch-help-host {
+  bottom: auto; height: calc(70dvh - var(--control-h-lg) * 2 - var(--sp-4) * 2 - var(--sp-5) - var(--sp-3));
+}
 .watch-immersive-stage > .controls {
   inset: auto auto var(--sp-5) 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - var(--sp-6));
   min-height: var(--control-h-lg); padding: var(--sp-2); border: 1px solid var(--border-strong); border-radius: var(--r-pill);
@@ -334,8 +340,22 @@
 .auth-fallback > summary:hover { text-decoration-color: currentColor; }
 .auth-invite { font-size: var(--fs-sm); }
 .auth-why { color: var(--text-2); }
+.invite-page { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.88fr); align-items: start;
+  width: min(1140px, calc(100% - var(--sp-7))); max-width: none; gap: clamp(var(--sp-5), 7vw, 110px); margin: 8vh auto; padding: 0; }
+.invite-copy > .avatar { width: 56px; height: 56px; }
+.invite-entry { max-width: 320px; }
+.invite-entry .btn { min-height: 46px; border-radius: var(--r-pill); }
+.invite-code { flex-wrap: wrap; }
+.invite-code input { width: min(180px, 100%); }
+.invite-locked { display: grid; place-items: center; aspect-ratio: 16 / 9; background: var(--video-bg); color: var(--on-video); border-radius: var(--r-md); }
+.invite-locked span { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-pill); background: var(--overlay); }
+@media (max-width: 720px) { .invite-page { display: flex; flex-direction: column; gap: var(--sp-5); } .invite-page > * { width: 100%; } }
 .auth-card p, .login-body .lead, .empty-main p, .server-dialog p, .invite-landing p { text-wrap: pretty; }
 .display, .auth-card h2, .empty-main h2, .invite-landing h1 { text-wrap: balance; }
+.auth-error { border: 2px solid var(--text); }
+.skip-lives { position: absolute; inset: var(--sp-2) auto auto var(--sp-2); z-index: 80; }
+.skip-lives:not(:focus) { clip-path: inset(50%); }
+.first-use-steps { text-align: start; color: var(--text-2); }
 .recovery-key { user-select: all; border-style: dashed; }
 /* Títulos recebem foco só por script (tabindex -1) para anunciar a etapa; não são controles e não ganham contorno. */
 .recovery-notice > h2:focus { outline: none; }
@@ -348,7 +368,6 @@
 .badge { height: 24px; font-size: var(--fs-2xs); font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; background: transparent; }
 .banner.error { border: 2px solid var(--text); }
 .login-body .lead { margin-top: var(--sp-4); font-size: var(--fs-lg); }
-.pk-dialog { width: min(900px, 100%); }
 @media (hover: none) { .player-top, .stage .controls { opacity: 1; } }
 @media (max-width: 1100px) {
   .server-navigation.topbar { padding-inline: var(--sp-4); gap: var(--sp-2); }
@@ -554,7 +573,7 @@
 .channel-title-name { overflow: hidden; text-overflow: ellipsis; }
 .channel-main { container-type: inline-size; gap: var(--sp-7); padding: var(--sp-4) var(--sp-4) var(--sp-4) var(--sp-7); scroll-padding-block: var(--sp-4); }
 .channel-main > * { flex: none; width: 100%; }
-.channel-live-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; }
+.channel-live-grid { display: grid; grid-template-columns: minmax(0, min(704px, 66.667%)) minmax(0, 1fr); align-items: start; }
 .channel-live-more { display: grid; gap: var(--sp-4); padding-left: var(--sp-4); }
 .channel-skeleton .channel-live-grid > .skel, .channel-featured { border-radius: var(--r-xl); }
 .channel-live-card.tile { border: 0; background: var(--surface-2); }

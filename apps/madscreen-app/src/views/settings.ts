@@ -1,7 +1,9 @@
+import { createShortcutSettings } from "./shortcuts";
+import { recoveryFile } from "./login";
 import { icon } from "@shared/icons";
 import { errorText, getSettings } from "../api";
 import { banner, el, segmented, svg, type View } from "../dom";
-import { currentTheme, setTheme, type Theme } from "@shared/theme";
+import { currentTheme, getAppearance, setAppearance, setTheme, type Appearance, type Theme } from "@shared/theme";
 import { avatar, createRecoveryNotice } from "@shared/ui";
 import { client } from "../session";
 import { createSfuAdminPanel } from "@shared/sfu-admin";
@@ -12,15 +14,48 @@ export function createSettingsView(onLogout: () => Promise<void>, updates: Updat
   let disposed = false;
   const account = el("div", { class: "stack tight" });
   const themeStatus = el("div", { class: "alerts", role: "status" });
+  const appearanceStatus = el("p", { class: "small muted", role: "status" });
+  const glass = el("input", { type: "checkbox", class: "settings-switch", role: "switch" });
+  const motion = el("select", { class: "input" },
+    el("option", { value: "system" }, "Seguir o sistema"),
+    el("option", { value: "reduce" }, "Sempre"),
+    el("option", { value: "allow" }, "Nunca"));
+  const scale = el("input", { type: "range", min: "90", max: "130", step: "5", ariaLabel: "Tamanho do texto" });
+  const scaleLabel = el("output", { class: "mono" });
+  const renderAppearance = (): void => {
+    const saved = getAppearance();
+    glass.checked = saved.glass && currentTheme() !== "contrast";
+    glass.disabled = currentTheme() === "contrast";
+    motion.value = saved.motion;
+    scale.value = String(saved.text);
+    scaleLabel.textContent = `${saved.text}%`;
+    scale.setAttribute("aria-valuetext", scaleLabel.textContent);
+  };
+  const saveAppearance = (change: Partial<Appearance>): void => {
+    try { setAppearance({ ...getAppearance(), ...change }); appearanceStatus.textContent = "Preferência salva."; }
+    catch { appearanceStatus.textContent = "Não foi possível salvar a aparência. Tente novamente."; }
+    renderAppearance();
+  };
+  glass.addEventListener("change", () => saveAppearance({ glass: glass.checked }));
+  motion.addEventListener("change", () => {
+    const choice = motion.value;
+    if (choice === "system" || choice === "reduce" || choice === "allow") saveAppearance({ motion: choice });
+  });
+  scale.addEventListener("input", () => saveAppearance({ text: Number(scale.value) }));
+  renderAppearance();
   const theme = segmented<Theme>([
     { value: "dark", label: "Cinema" },
     { value: "light", label: "Papel" },
     { value: "contrast", label: "Alto contraste" },
   ], currentTheme(), value => {
-    try { setTheme(value); themeStatus.replaceChildren(); }
+    try { setTheme(value); themeStatus.replaceChildren(); renderAppearance(); }
     catch { theme.set(currentTheme()); themeStatus.replaceChildren(banner("error", "Não foi possível salvar o tema. Tente novamente.")); }
   });
   theme.root.setAttribute("aria-label", "Tema da interface");
+  theme.root.classList.add("appearance-choices");
+  [...theme.root.querySelectorAll("button")].forEach((button, index) => {
+    button.dataset.previewTheme = ["dark", "light", "contrast"][index]!;
+  });
   const joinSound = el("input", { type: "checkbox", checked: true });
   try { joinSound.checked = localStorage.getItem("ms.join-sound") !== "off"; } catch { /* preferência opcional */ }
   const soundStatus = el("div", { class: "alerts" });
@@ -95,7 +130,7 @@ export function createSettingsView(onLogout: () => Promise<void>, updates: Updat
         try {
           const { recoveryKey } = await client.rotateRecoveryKey();
           if (disposed) return;
-          recovery.replaceChildren(createRecoveryNotice(recoveryKey, () => { renderRecovery(); }, { title: "Sua nova chave de recuperação", doneLabel: "Concluir" }));
+          recovery.replaceChildren(createRecoveryNotice(recoveryKey, () => { renderRecovery(); }, { ...recoveryFile, title: "Sua nova chave de recuperação", doneLabel: "Concluir" }));
         } catch (error) {
           if (disposed) return;
           confirm.disabled = false; cancel.disabled = false;
@@ -124,23 +159,39 @@ export function createSettingsView(onLogout: () => Promise<void>, updates: Updat
   const updateStatus = el("div", { class: "alerts" });
   const install = el("button", { class: "btn primary", type: "button", textContent: "Atualizar e reiniciar", hidden: true });
   const check = el("button", { class: "btn", type: "button" }, svg(icon("refresh", "sm")), "Verificar atualizações");
+  const deferInstall = el("button", { class: "btn primary", type: "button", hidden: true }, "Instalar quando eu encerrar a live");
+  const cancelInstall = el("button", { class: "btn", type: "button", hidden: true }, "Cancelar agendamento");
+  deferInstall.addEventListener("click", () => updates.scheduleInstall());
+  cancelInstall.addEventListener("click", () => updates.cancelInstall());
   check.addEventListener("click", () => { void updates.check(true); });
   install.addEventListener("click", () => { void updates.install(); });
   const renderUpdate = (status: UpdateStatus): void => {
     const busy = status.kind === "checking" || status.kind === "downloading" || status.kind === "installing";
-    check.disabled = busy;
+    check.disabled = busy || status.kind === "scheduled" || status.kind === "system-package";
     install.disabled = busy;
+    deferInstall.hidden = !updates.live || status.kind !== "available";
+    cancelInstall.hidden = status.kind !== "scheduled";
+    install.classList.toggle("primary", deferInstall.hidden);
     install.hidden = !(status.kind === "available" || (status.kind === "error" && status.stage === "install"));
-    install.textContent = status.kind === "error" ? "Tentar atualizar de novo" : "Atualizar e reiniciar";
+    install.textContent = status.kind === "error" ? "Tentar atualizar de novo"
+      : updates.live ? "Atualizar e reiniciar agora" : "Atualizar e reiniciar";
     const message = (() => {
       switch (status.kind) {
         case "idle": return null;
         case "checking": return banner("info", "Procurando atualizações…");
         case "current": return banner("ok", "Você já está na versão mais recente.");
+        case "scheduled": return banner("info", `A versão ${status.version} será instalada quando você encerrar a live.`);
+        case "system-package": return el("div", { class: "stack tight" },
+          el("p", {}, "Atualize o madscreen pelo gerenciador de pacotes do sistema."),
+          ...(status.packageType === "manual" ? [] : [el("code", { class: "mono" },
+            status.packageType === "deb" ? "sudo apt install --only-upgrade madscreen" : "sudo dnf upgrade madscreen")]));
         case "available": return banner("info", `Versão ${status.version} disponível. A instalação encerra a transmissão e reinicia o aplicativo.`);
-        case "downloading": return banner("info", status.percent === null
-          ? `Baixando a versão ${status.version}: ${status.megabytes.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB`
-          : `Baixando a versão ${status.version}: ${status.percent}%`);
+        case "downloading": {
+          const label = status.percent === null ? `${status.megabytes.toFixed(1)} MB` : `${status.percent}%`;
+          const progress = el("progress", { class: "usage-meter", max: 100, ariaLabel: "Progresso do download" });
+          if (status.percent !== null) progress.value = status.percent;
+          return el("div", { class: "stack tight" }, banner("info", `Baixando a versão ${status.version}: ${label}`), progress);
+        }
         case "installing": return banner("info", "Instalando. O aplicativo será reiniciado…");
         case "error": return banner("error", status.stage === "check"
           ? `Não foi possível verificar: ${status.message}`
@@ -156,7 +207,17 @@ export function createSettingsView(onLogout: () => Promise<void>, updates: Updat
     { class: "view" },
     el("header", { class: "view-head" }, el("div", { class: "grow" }, el("h1", {}, "Conta"), el("p", { class: "muted" }, "Sua identidade no madscreen e atualizações do app."))),
     el("div", { class: "card stack" }, el("h3", {}, "Conta"), account, accountAlerts),
-    el("div", { class: "card stack" }, el("h3", {}, "Aparência"), el("p", { class: "small muted" }, "Escolha o tema da interface. O vídeo mantém suas cores."), theme.root, themeStatus),
+    el("div", { class: "settings-appearance stack" }, el("h3", {}, "Aparência"),
+      el("div", { class: "card stack" }, el("h4", {}, "Tema"),
+        el("p", { class: "small muted" }, "Muda na hora e fica salvo neste computador."), theme.root, themeStatus),
+      el("div", { class: "card stack" }, el("h4", {}, "Efeitos"),
+        el("label", { class: "row between" }, el("span", {}, "Transparência e desfoque"), glass),
+        el("label", { class: "row between" }, el("span", {}, "Reduzir movimento"), motion)),
+      el("div", { class: "card stack" }, el("h4", {}, "Tamanho do texto"),
+        el("label", { class: "row text-size" }, el("span", { ariaHidden: "true" }, "A"), scale,
+          el("span", { ariaHidden: "true" }, "A"), scaleLabel)),
+      appearanceStatus),
+    createShortcutSettings(),
     el("div", { class: "card stack" }, el("h3", {}, "Avisos"),
       el("label", { class: "row" }, joinSound, "Tocar um som quando alguém entrar na minha transmissão"),
       el("p", { class: "small muted" }, "Um aviso curto por pessoa, após sua primeira interação com o app. Sua prévia e conexões adicionais da mesma pessoa não tocam o aviso."), soundStatus),
@@ -168,7 +229,8 @@ export function createSettingsView(onLogout: () => Promise<void>, updates: Updat
       { class: "card stack" },
       el("h3", {}, "Atualizações"),
       el("p", { class: "muted small" }, "O app procura versões novas ao abrir e a cada hora, sem interromper o uso. A instalação só começa ao escolher Atualizar e reiniciar."),
-      el("div", { class: "row" }, check, install),
+      el("div", { class: "row wrap" }, check, deferInstall, install, cancelInstall),
+      el("a", { href: "https://github.com/vitoradriao/madscreen/releases/latest", target: "_blank", rel: "noreferrer", class: "small" }, "Ver novidades"),
       updateStatus,
     ),
   );
@@ -217,5 +279,5 @@ export function createSettingsView(onLogout: () => Promise<void>, updates: Updat
   for (const input of [joinSound, softwareDecode]) { input.classList.add("settings-switch"); input.setAttribute("role", "switch"); }
   root.classList.add("settings-view");
   root.append(el("div", { class: "settings-layout" }, navigation, sections));
-  return { root, show: () => { renderAccount(); theme.set(currentTheme()); sfuAdmin.show(); }, hide: sfuAdmin.hide, dispose: () => { disposed = true; adminVisibility.disconnect(); sfuAdmin.dispose(); unsubscribeUpdates(); } };
+  return { root, show: () => { renderAccount(); theme.set(currentTheme()); renderAppearance(); sfuAdmin.show(); }, hide: sfuAdmin.hide, dispose: () => { disposed = true; adminVisibility.disconnect(); sfuAdmin.dispose(); unsubscribeUpdates(); } };
 }

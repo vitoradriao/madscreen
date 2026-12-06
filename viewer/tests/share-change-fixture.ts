@@ -31,7 +31,7 @@ export async function checkShareChanges(check: (condition: unknown, name: string
     { const audience=view.root.querySelector<HTMLSelectElement>('select[aria-label="Canal da transmissão"]')!; audience.value="channel"; audience.dispatchEvent(new Event("change")); }
     await flush(); view.update(state()); await flush();
     view.root.querySelector<HTMLDetailsElement>(".share-quality")!.open = true;
-    check(!radio("720p").disabled && !button("Trocar janela ou tela").disabled, "Qualidade e troca de fonte ficam disponíveis durante a live");
+    check(!radio("720p").disabled && !button("Trocar fonte").disabled, "Qualidade e troca de fonte ficam disponíveis durante a live");
     check(view.root.querySelector<HTMLElement>('.share-apply')!.hidden, "Live sem edição não oferece Aplicar qualidade desnecessariamente");
     radio("720p").click(); button("30 FPS").click(); await flush();
     check(!view.root.querySelector<HTMLElement>('.share-apply')!.hidden, "Alteração de qualidade revela a confirmação junto de Parar");
@@ -44,21 +44,23 @@ export async function checkShareChanges(check: (condition: unknown, name: string
     check(view.root.textContent?.includes("Aplicando alterações") && !button("Parar").disabled && radio("720p").disabled, "Troca mantém estado de aplicação entre processos e permite cancelar com Parar");
     view.update(state({ session_id: 2, quality_height: 720, width: 1280, height: 720, fps_target: 30, fps: 30 })); finish?.(); await flush();
     check(radio("720p").getAttribute("aria-checked") === "true" && button("Aplicar qualidade").disabled, "Pipeline confirmado restaura controles com a qualidade aplicada");
-    button("Trocar janela ou tela").click(); await flush();
+    button("Trocar fonte").click(); await flush();
     check(document.querySelector('.pk-foot')?.textContent?.includes("trocados na live"), "Troca durante a live explica que escolher a fonte aplica imagem e som imediatamente");
     document.querySelector<HTMLButtonElement>('.pk-close')!.click(); await flush();
     check(changes.length === 1 && stops === 0 && view.root.textContent?.includes("Janela original"), "Cancelar o seletor mantém a transmissão e a fonte anteriores");
-    button("Trocar janela ou tela").click(); await flush();
-    [...document.querySelectorAll<HTMLButtonElement>('.pk-dialog button')].find(item => item.textContent === "Telas")!.click(); await flush();
-    document.querySelector<HTMLButtonElement>('.pk-card')!.click(); await flush();
+    button("Trocar fonte").click(); await flush();
+    document.querySelector<HTMLButtonElement>('.pk-card[aria-label^="Tela "]')!.click(); await flush();
+    check(changes.length === 1 && document.querySelector('.pk-go')?.textContent === "Trocar fonte", "Marcar outra fonte durante a live só troca depois de confirmar");
+    document.querySelector<HTMLButtonElement>('.pk-go')!.click(); await flush();
     check(changes.length === 2 && changes[1].source.kind === "monitor" && changes[1].source.index === 1 && !('channelId' in changes[1]), "Trocar para tela inteira envia só o novo alvo e preserva o canal no supervisor");
     reject?.(new Error("Fonte de teste recusada")); await flush();
     check(view.root.textContent?.includes("Fonte de teste recusada") && view.root.textContent?.includes("Janela original"), "Falha ao trocar restaura a seleção confirmada e apresenta o erro");
-    button("Trocar janela ou tela").click(); await flush();
+    button("Trocar fonte").click(); await flush();
     document.querySelector<HTMLButtonElement>('.pk-card')!.click(); await flush();
+    document.querySelector<HTMLButtonElement>('.pk-go')!.click(); await flush();
     check(changes.length === 3 && changes[2].source.kind === "window_handle" && changes[2].source.hwnd === 789, "Trocar aplicativo envia a janela exata do seletor");
-    button("Parar").click(); view.update(state({ phase: "stopping" })); finish?.(); await flush();
-    check(stops === 1 && starts === 0 && changes.length === 3, "Parar durante alteração não dispara uma nova transmissão pelo frontend");
+    button("Encerrar live").click(); await new Promise(resolve => setTimeout(resolve, 5200)); view.update(state({ phase: "stopping" })); finish?.(); await flush();
+    check(stops === 1 && starts === 0 && changes.length === 3, "Encerrar durante alteração para após o aviso e não dispara uma nova transmissão pelo frontend");
   } finally {
     finish?.(); view.dispose?.(); view.root.remove();
     (window as any).__TAURI_INTERNALS__ = originalInternals; client.session = originalSession;

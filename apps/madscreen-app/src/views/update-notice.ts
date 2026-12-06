@@ -44,8 +44,16 @@ export function createUpdateNotice(updates: UpdateController): UpdateNotice {
         live
           ? head("download", "Atualizar agora encerra sua live", `A versão ${status.version} reinicia o app. Quem assiste perde a transmissão até você voltar.`, true)
           : head("download", `madscreen ${status.version} disponível`, `Você usa a ${status.currentVersion}. O app fecha e abre de novo para instalar.`, true),
-        el("div", { class: "update-actions" }, later(), button(live ? "Atualizar mesmo assim" : "Atualizar e reiniciar", live ? "danger" : "primary", install)),
+        el("div", { class: "update-actions" }, later(),
+          live ? button("Instalar quando eu encerrar a live", "primary", () => updates.scheduleInstall()) : null,
+          button(live ? "Atualizar e reiniciar agora" : "Atualizar e reiniciar", live ? "" : "primary", install)),
       );
+      root.hidden = false;
+      return;
+    }
+    if (status.kind === "scheduled") {
+      root.replaceChildren(head("download", `Atualização ${status.version} agendada`, "O app será atualizado quando você encerrar a live.", false),
+        el("div", { class: "update-actions" }, button("Cancelar", "ghost", () => updates.cancelInstall())));
       root.hidden = false;
       return;
     }

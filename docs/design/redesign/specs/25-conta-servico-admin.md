@@ -7,7 +7,7 @@
 ## Estrutura
 - Provedor: Automático (recomendado), Forçar Cloudflare, Forçar LiveKit; nota de que vale só para lives novas.
 - Uso do mês em barra com fonte do dado.
-- Sondas com latência em mono e estado em palavra (SAUDÁVEL, SEM DADO).
+- Sondas com latência em Geist tabular e estado em palavra ("Saudável", "Sem dado").
 
 ## Estados
 - Sem permissão: a seção não aparece.

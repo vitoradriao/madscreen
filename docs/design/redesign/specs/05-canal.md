@@ -6,8 +6,8 @@
 
 ## Estrutura
 - Rail de servidores 72 px (`bg-rail`): marca m., Amigos, servidores em tint com traço à esquerda no atual e ponto `live` quando há live lá, + tracejado.
-- Barra lateral 264 px (`bg-sidebar`): servidor com menu, Convidar pessoas, CANAIS com "● 3 ao vivo", AO VIVO NO SERVIDOR (pilha de avatares), cartão Sua live (fora do ar: "Você não está ao vivo" + jogo aberto detectado + Compartilhar tela), conta.
-- Conteúdo: cabeçalho `# geral` + "3 ao vivo · 8 online" + Membros; live em destaque 704 × 396 (`r-xl`) com selo, tempo, espectadores, avatar 48, nome `title`, resolução, título da live em `on-image-2`, Assistir (principal) e Abrir ao lado; outras lives do canal à direita (336 px); Em outros servidores; convite; Online agora com a atividade de cada pessoa.
+- Barra lateral 264 px (`bg-sidebar`): servidor com menu, Convidar pessoas, "Canais" com "3 ao vivo" em `live-text` (sem ponto), "Ao vivo no servidor" (pilha de avatares), cartão Sua live (fora do ar: "Você não está ao vivo" + jogo aberto detectado + Compartilhar tela), conta.
+- Conteúdo: cabeçalho `# geral` em `title` + "3 ao vivo, 8 online" + Membros; live em destaque 704 × 396 (`r-lg`, 14 px) com selo, tempo, espectadores, avatar 48, nome `title`, resolução, título da live em `on-image-2`, Assistir (principal) e Abrir ao lado; outras lives do canal à direita (336 px); Em outros servidores (título da live em cima, "Gui em Ranqueada, # geral" embaixo); o cartão de convite só aparece quando não há live em destaque (v3.1); Online agora com a atividade de cada pessoa.
 - Fundo ambiente feito da prévia da live em destaque (imagem parada).
 
 ## Estados

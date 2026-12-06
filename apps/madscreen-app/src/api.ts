@@ -3,6 +3,13 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type Phase = "idle" | "starting" | "picking" | "live" | "stopping";
 
+/** Resumo já recebido pelo transmissor, compartilhado só entre as duas janelas locais. */
+export interface TrayViewers {
+  sessionId: number;
+  connections: number;
+  names: string[];
+}
+
 export interface ShareState {
   source_instance_id?: string | null;
   privacy_supported?: boolean;

@@ -6,7 +6,7 @@
 
 ## Estrutura
 - Topo com marca e "Já tenho o app".
-- Esquerda: avatar de quem convidou com anel `live` se estiver ao vivo, título 36 px, frase, Assistir pelo navegador (principal), Abrir no app (neutro), links Baixar para Windows e Baixar para Linux, nota sobre login.
+- Esquerda: avatar de quem convidou com anel `live` se estiver ao vivo, título em `display-web` (35 px) com quebra equilibrada (`text-wrap: balance`), frase, Assistir pelo navegador (principal), Abrir no app (neutro), links Baixar para Windows e Baixar para Linux separados por espaço (sem ponto médio), nota sobre login. No máximo duas ações em botão (v3.1).
 - Direita: cartão do servidor (tint, nome, membros, ao vivo agora), miniatura da live **desfocada** com "A imagem aparece depois que você entra", validade e usos restantes.
 
 ## Estados

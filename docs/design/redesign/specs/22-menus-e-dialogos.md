@@ -2,7 +2,7 @@
 
 ![Menus e diálogos](../telas/22-menus-e-dialogos.png)
 
-**Objetivo:** Menus curtos e diálogos que dizem a consequência.
+**Objetivo:** Menus curtos e diálogos que dizem a consequência. Título de diálogo e de menu em `h2` (17 px).
 
 ## Estrutura
 - Menu do servidor (dono), menu de um membro (admin), opções do canal.

@@ -10,6 +10,8 @@ mod renderer_recovery;
 #[allow(unsafe_code)]
 mod renderer_recovery_sys;
 mod settings;
+#[cfg(any(windows, target_os = "linux"))]
+mod shortcuts;
 mod sources;
 mod tray;
 #[cfg(windows)]
@@ -62,7 +64,12 @@ fn hide_to_tray(app: AppHandle) -> Result<(), String> {
     current.tray_notice_seen = true;
     settings::save(&app, &current)?;
     if let Some(window) = app.get_webview_window("main") {
-        window.hide().map_err(|error| error.to_string())?;
+        if tray::available(&app) {
+            window.hide()
+        } else {
+            window.minimize()
+        }
+        .map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -246,18 +253,70 @@ fn set_share_privacy(
     engine.privacy(&app, pause, muted)
 }
 
+#[tauri::command]
+fn update_package() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("APPIMAGE").is_none() {
+            if let Ok(exe) = std::env::current_exe() {
+                for (program, arg, package) in [("dpkg-query", "-S", "deb"), ("rpm", "-qf", "rpm")]
+                {
+                    if std::process::Command::new(program)
+                        .arg(arg)
+                        .arg(&exe)
+                        .output()
+                        .is_ok_and(|output| output.status.success())
+                    {
+                        return Some(package);
+                    }
+                }
+            }
+            return Some("manual");
+        }
+    }
+    None
+}
+
+#[tauri::command]
+async fn save_recovery_key(app: AppHandle, key: String) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    if key.len() > 128
+        || key.is_empty()
+        || !key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err("Chave inválida.".into());
+    }
+    let path = app
+        .dialog()
+        .file()
+        .set_file_name("madscreen-chave-de-recuperacao.txt")
+        .add_filter("Texto", &["txt"])
+        .blocking_save_file();
+    let Some(path) = path else { return Ok(false) };
+    let path = path.into_path().map_err(|error| error.to_string())?;
+    std::fs::write(path, format!("{key}\n")).map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(any(windows, target_os = "linux"))]
+    let builder = shortcuts::install(builder);
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             tray::show_main(app);
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_deep_link::init())
         .manage(Engine::default())
@@ -267,6 +326,16 @@ pub fn run() {
         .manage(renderer_recovery::RendererRecovery::default())
         .invoke_handler(tauri::generate_handler![
             take_renderer_recovery,
+            save_recovery_key,
+            update_package,
+            tray::close_live_controls,
+            tray::open_share_from_tray,
+            tray::show_live_controls,
+            tray::tray_live_action,
+            #[cfg(any(windows, target_os = "linux"))]
+            shortcuts::configure_live_shortcuts,
+            #[cfg(any(windows, target_os = "linux"))]
+            shortcuts::shortcut_platform,
             set_software_video_decode,
             get_state,
             get_publisher_diagnostics,
@@ -313,14 +382,21 @@ pub fn run() {
                     .inner()
                     .clone(),
             )?;
-            tray::build(app.handle())?;
-            if std::env::args().any(|arg| arg == "--tray") {
+            #[cfg(target_os = "linux")]
+            {
+                app.manage(tray::TrayHost::default());
+                tray::probe_host(app.handle());
+            }
+            if let Err(error) = tray::build(app.handle()) {
+                tracing::warn!(%error, "bandeja indisponível");
+            }
+            if std::env::args().any(|arg| arg == "--tray") && tray::available(app.handle()) {
                 let _ = window.hide();
             }
             Ok(())
         })
         .on_window_event(|window, event| {
-            if miniplayer::is_miniplayer(window.label()) {
+            if window.label() != "main" {
                 return;
             }
             // Fechar envia para a bandeja; minimizar mantém a janela na barra de tarefas.
@@ -328,9 +404,17 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 if settings::load(window.app_handle()).tray_notice_seen {
-                    let _ = window.hide();
+                    if tray::available(window.app_handle()) {
+                        let _ = window.hide();
+                    } else {
+                        let _ = window.minimize();
+                    }
                 } else {
-                    let _ = tauri::Emitter::emit(window, "tray-close-requested", ());
+                    let _ = tauri::Emitter::emit(
+                        window,
+                        "tray-close-requested",
+                        tray::available(window.app_handle()),
+                    );
                 }
             }
         })

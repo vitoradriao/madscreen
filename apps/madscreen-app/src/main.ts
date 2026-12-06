@@ -4,13 +4,13 @@ import "./styles.css";
 import "@shared/redesign.css";
 import { initializeTheme } from "@shared/theme";
 import { ApiFailure, clearInvite, pendingInvite, rememberInvite, type FriendView, type Snapshot } from "@shared/client";
-import { getState, onShareState, stopShare, type ShareState } from "./api";
+import { getState, onShareState, stopShare, type ShareState, type TrayViewers } from "./api";
 import { banner, el, type View } from "./dom";
 import { client } from "./session";
 import { createServers } from "@shared/servers-ui";
 import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emitTo, listen } from "@tauri-apps/api/event";
 import { showTrayNotice } from "./tray-notice";
 import { installTitlebar } from "./titlebar";
 import { createLoginScreen } from "./views/login";
@@ -22,7 +22,8 @@ import { createWatchView } from "./views/watch";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 initializeTheme();
-installTitlebar();
+let beforeMinimize = async (): Promise<boolean> => true;
+installTitlebar(() => beforeMinimize());
 let hub: { close(): void } | null = null;
 let unlistenShare: (() => void) | null = null;
 let disposeShell = (): void => {};
@@ -64,7 +65,19 @@ async function showShell(): Promise<void> {
   disposeShell();
   if (!client.session?.user) return showLogin();
 
-  const share = createShareView();
+  // O painel Compartilhar tela abre sobre o canal; a página da live só assume ao ir ao vivo.
+  let trayViewers: TrayViewers | null = null;
+  const sendTrayViewers = (): void => {
+    if (isTauri()) void emitTo("live-controls", "tray-viewers", trayViewers).catch(() => undefined);
+  };
+  const share = createShareView({
+    onBack: () => select("servers"), onOpen: () => select("share"),
+    onViewers(summary) {
+      if (!summary && !trayViewers) return;
+      trayViewers = summary;
+      sendTrayViewers();
+    },
+  });
   const watch = createWatchView(() => select("watch"), () => select("servers"), (destination, friendId) => {
     select("servers");
     if (destination) servers.select(destination);
@@ -79,12 +92,12 @@ async function showShell(): Promise<void> {
     watchCount: () => watch.panel.count,
     onWatch: (friend: FriendView, alongside) => {
       if (!alongside) select("watch");
-      watch.watch(friend, alongside);
+      watch.watch(friend);
       if (alongside && watch.panel.count === 2) select("watch");
       servers.show();
     },
     onDirectShare: friend => { select("share"); share.startWithFriend(friend); },
-    onShare: target => { select("share"); share.startInChannel(target); },
+    onShare: target => share.startInChannel(target),
     onSnapshot: next => { receivedSnapshot = true; updateDirectory(next); },
     onShareControl: action => {
       if (action !== "stop") { share.togglePrivacy(action === "pause"); return; }
@@ -192,21 +205,41 @@ async function showShell(): Promise<void> {
     },
   });
 
+  let sharing = false;
+  beforeMinimize = () => sharing ? Promise.resolve(true) : watch.panel.openMiniPlayer();
   // Estado do engine (captura/encode local) alimenta a aba Compartilhar.
   const apply = (state: ShareState): void => {
     if (disposed) return;
+    sharing = state.phase !== "idle";
     share.update(state);
     servers.setSharing(state.phase !== "idle", {
       paused: state.privacy_video === "paused", muted: state.audio_muted === true,
       audio: !!state.audio_active, privacy: state.privacy_supported === true && !state.privacy_pending,
     });
-    updateNotice.setLive(state.phase !== "idle");
+    updateNotice.setLive(sharing);
+    updates.setLive(sharing);
   };
   void getState().then(apply).catch(() => undefined);
   void onShareState(apply).then((unlisten) => {
     if (disposed) unlisten();
     else unlistenShare = unlisten;
   }).catch(() => undefined);
+  let unlistenShortcuts: (() => void) | undefined;
+  let unlistenTrayShare: (() => void) | undefined;
+  let unlistenTrayViewers: (() => void) | undefined;
+  if (isTauri()) void listen("tray-viewers-request", () => { if (!disposed) sendTrayViewers(); })
+    .then(off => { if (disposed) off(); else unlistenTrayViewers = off; }).catch(() => undefined);
+  if (isTauri()) void listen("tray-open-share", () => { if (!disposed) select("share"); })
+    .then(off => { if (disposed) off(); else unlistenTrayShare = off; }).catch(() => undefined);
+  if (isTauri()) void listen<string>("live-shortcut", event => {
+    if (disposed || !sharing) return;
+    if (event.payload === "pause") share.togglePrivacy(true);
+    else if (event.payload === "audio") share.togglePrivacy(false);
+    else if (event.payload === "end") {
+      select("share");
+      share.endFromShortcut();
+    }
+  }).then(off => { if (disposed) off(); else unlistenShortcuts = off; }).catch(() => undefined);
   const onVisibility = (): void => {
     if (!document.hidden) void getState().then(apply).catch(() => undefined);
   };
@@ -214,11 +247,15 @@ async function showShell(): Promise<void> {
   disposeShell = () => {
     if (disposed) return;
     disposed = true;
+    beforeMinimize = async () => true;
     hub?.close();
     hub = null;
     unlistenShare?.();
     unlistenShare = null;
     document.removeEventListener("visibilitychange", onVisibility);
+    unlistenShortcuts?.();
+    unlistenTrayShare?.();
+    unlistenTrayViewers?.();
     for (const tab of tabs) tab.view.dispose?.();
     updateNotice.dispose();
   };
@@ -244,7 +281,7 @@ function handleInviteUrls(urls: string[]): boolean {
 
 async function boot(): Promise<void> {
   if (isTauri()) {
-    await listen("tray-close-requested", () => showTrayNotice(() => invoke<void>("hide_to_tray")));
+    await listen<boolean>("tray-close-requested", event => showTrayNotice(() => invoke<void>("hide_to_tray"), event.payload));
     // Só consulta o manifesto; nada é baixado ou instalado sem o clique.
     updates.start();
     try {

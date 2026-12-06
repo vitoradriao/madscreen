@@ -269,6 +269,7 @@ pub fn new_window(
             .inner_size(geometry.width, geometry.height)
             .position(geometry.x, geometry.y)
             .min_inner_size(320., 200.)
+            .decorations(false)
             .always_on_top(true)
             .visible(false)
             .on_navigation(|url| url.scheme() == "about" && url.path() == "blank")
