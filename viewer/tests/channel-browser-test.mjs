@@ -78,7 +78,7 @@ export async function checkChannel({ evaluate, send, viewport, output }) {
 
   await mount();
   await evaluate("window.channel.update(0, true, true)");
-  assert.match(await evaluate("document.querySelector('.channel-empty h2').textContent"), /Chame seus amigos/);
+  assert.match(await evaluate("document.querySelector('.first-use h1').textContent"), /Chame seus amigos/);
   assert.ok(await evaluate(`!${select("channel-copy-invite")}`), "Primeiro uso tem um único convite no conteúdo");
 
   await evaluate("window.channel.update(0)");
@@ -99,11 +99,12 @@ export async function checkChannel({ evaluate, send, viewport, output }) {
   assert.equal(await evaluate("document.querySelectorAll('.channel-discovery-card').length"), 2);
   assert.equal(await evaluate("window.channel.watchCalls.length"), 0, "Montar a grade não chama o player");
 
-  const full = await frames([".channel-featured", ".channel-live-pick", ".channel-discovery-card .tile", ".channel-invite-card"]);
+  const full = await frames([".channel-featured", ".channel-live-pick", ".channel-discovery-card .tile", ".channel-discovery-card:nth-child(2) .tile"]);
   closeTo(full[0], [368, 108, 704, 396]);
   closeTo(full[1], [1088, 108, 336, 190]);
   closeTo(full[2], [368, 571, 252, 142]);
-  closeTo(full[3], [904, 571, 520, 142]);
+  closeTo(full[3], [636, 571, 252, 142]);
+  assert.equal(await evaluate("document.querySelector('.channel-invite-card')"), null, "Não há cartão de convite na grade");
   layouts.push({ width: 1440, height: 900, full, skeleton });
   await shot("cinema-1440");
 
@@ -138,15 +139,34 @@ export async function checkChannel({ evaluate, send, viewport, output }) {
   await evaluate("window.channel.setConnected(true); window.channel.update(1)");
   assert.equal(await focused(), "channel-geral", "Live removida devolve foco ao canal selecionado");
   await evaluate("window.channel.update(3)");
+  await evaluate("const host = document.querySelector('main.content'); host.tabIndex = -1; host.focus();");
+  const tabOrder = [];
+  for (let step = 0; step < 40; step++) {
+    await press("Tab", 9);
+    const key = await focused();
+    tabOrder.push(key);
+    if (key === "toggle-members") break;
+  }
+  assert.equal(tabOrder[0], "skip-lives", "Pular para as lives deve ser o primeiro foco por Tab");
+  const watchIndex = tabOrder.indexOf("watch-bruno");
+  const alongsideIndex = tabOrder.indexOf("alongside-bruno");
+  const membersIndex = tabOrder.indexOf("toggle-members");
+  assert.ok(watchIndex > 0 && alongsideIndex > watchIndex && membersIndex > alongsideIndex,
+    `Ordem de Tab inesperada: ${tabOrder.join(", ")}`);
 
-  await focus("channel-copy-invite");
+  // Sem live em destaque o botão Convidar pessoas segue disponível na lateral.
+  await evaluate("window.channel.update(0)");
+  assert.ok(await evaluate(`!${select("channel-copy-invite")}`), "Sem live, o convite não duplica na grade");
+  await focus("invite");
+  await press("Enter", 13);
   await press("Enter", 13);
   assert.deepEqual(await evaluate("window.channel.inviteCalls"), [["channel-server", "geral"]]);
   assert.deepEqual(await evaluate("window.channel.copied"), ["https://example.invalid/i/ABCD-EFGH"]);
-  assert.match(await evaluate("document.querySelector('dialog[open] [role=status]').textContent"), /Cole o link/);
+  assert.match(await evaluate("document.querySelector('dialog[open] [role=status]').textContent"), /^Copiado\. Vale por 7 dias, até \d{2}\/\d{2}, para 5 pessoas\.$/);
   await click("close-invite");
   await wait(30);
-  assert.equal(await focused(), "channel-copy-invite");
+  assert.equal(await focused(), "invite");
+  await evaluate("window.channel.update(3)");
 
   await viewport(860, 560);
   await sized();
@@ -156,7 +176,7 @@ export async function checkChannel({ evaluate, send, viewport, output }) {
       const main = document.querySelector(".channel-main");
       const area = main.getBoundingClientRect();
       return document.documentElement.scrollWidth === innerWidth && main.scrollWidth === main.clientWidth &&
-        [...main.querySelectorAll("button:not([hidden])")].every(node => {
+        [...main.querySelectorAll("button:not([hidden])")].filter(node => node.getClientRects().length).every(node => {
           const box = node.getBoundingClientRect();
           return box.width > 0 && box.left >= area.left && box.right <= area.right;
         });
@@ -174,15 +194,26 @@ export async function checkChannel({ evaluate, send, viewport, output }) {
     })()`), `O anel de foco deve aparecer inteiro em ${label}`);
     await shot(`foco-${label}-860`);
   }
-  await focus("channel-copy-invite");
+  await focus("also-other-0-geral-gui");
   const scrollTop = await evaluate("document.querySelector('.channel-main').scrollTop");
   assert.ok(scrollTop > 0);
   await evaluate("window.channel.update(3)");
   assert.equal(await evaluate("document.querySelector('.channel-main').scrollTop"), scrollTop);
-  assert.equal(await focused(), "channel-copy-invite", "Atualização preserva a altura e o foco do convite na grade");
+  assert.equal(await focused(), "also-other-0-geral-gui", "Atualização preserva a altura e o foco do cartão de outro servidor na grade");
+  await focus("toggle-members");
+  await press("Enter", 13);
+  assert.equal(await focused(), "toggle-members");
+  assert.equal(await evaluate("!document.querySelector('.server-members').hidden && document.querySelector('[data-focuskey=\"toggle-members\"]').getAttribute('aria-expanded') === 'true'"), true,
+    "No modo estreito, Enter abre Membros sem perder o foco");
+  await press("Enter", 13);
+  assert.equal(await focused(), "toggle-members");
+  assert.equal(await evaluate("document.querySelector('.server-members').hidden && document.querySelector('[data-focuskey=\"toggle-members\"]').getAttribute('aria-expanded') === 'false'"), true,
+    "No modo estreito, Enter recolhe Membros mantendo o foco no botão");
 
   await evaluate("window.channel.update(0)");
   await focus("empty-share");
+  await press("Tab", 9);
+  assert.equal(await focused(), "other-servers-all", "Ver tudo vem antes dos cartões, como no título do desenho 05");
   await press("Tab", 9);
   const discovery = "also-other-0-geral-gui";
   assert.equal(await focused(), discovery);
@@ -204,13 +235,14 @@ export async function checkChannel({ evaluate, send, viewport, output }) {
   await click("account-settings");
   assert.equal(await evaluate("document.querySelector('.server-view').dataset.page"), "settings");
   await evaluate(`[...document.querySelectorAll(".settings-nav button")].find(node => node.textContent === "Aparência").click();
-    [...document.querySelectorAll('[aria-label="Tema da interface"] button')].find(node => node.textContent === "Papel").click()`);
+    document.querySelector('[aria-label="Tema da interface"] button[data-preview-theme="light"]').click()`);
   await click("back-channel");
+  // Sem prévia, o cartão usa --surface-3 do tema (Papel: #e6e6e3).
   assert.deepEqual(await evaluate(`(() => {
     const tiles = [...document.querySelectorAll(".channel-live-card")];
     const palette = document.documentElement;
     return { theme: palette.dataset.theme, saved: localStorage.getItem("ms.theme"), sameNodes: tiles.every((tile, i) => tile === window.channelTiles[i]),
-      neutral: tiles.length === 5 && tiles.every(tile => !tile.dataset.theme && getComputedStyle(tile).backgroundColor === "rgb(240, 240, 238)"),
+      neutral: tiles.length === 5 && tiles.every(tile => !tile.dataset.theme && getComputedStyle(tile).backgroundColor === "rgb(230, 230, 227)"),
       media: [...document.querySelectorAll(".qa-media")].map(node => node.dataset.theme) };
   })()`), { theme: "light", saved: "light", sameNodes: true, neutral: true, media: ["dark", "dark"] });
   await shot("papel-depois-da-conta-860");
@@ -223,7 +255,7 @@ export async function checkChannel({ evaluate, send, viewport, output }) {
   await press("Enter", 13);
   assert.equal(await evaluate("window.channel.watchCalls[0].name"), "Bruno");
   await evaluate("window.channel.update(0)");
-  assert.ok(await evaluate(`!${select("empty-share")} && !!${select("channel-copy-invite")}`));
+  assert.ok(await evaluate(`!${select("empty-share")} && !!${select("invite")}`));
   await evaluate("window.channel.dispose(); document.getElementById('app-browser-qa').disabled = false; document.getElementById('web-browser-qa').disabled = true");
 
   return { layouts, checks: [

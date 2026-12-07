@@ -47,7 +47,6 @@ try{
   const reset=async()=>{await act('demo.shell()');await click('[data-focuskey="server-demo"]');};
   await act('demo.login()');await capture('login','Entrada','Abrir o app sem sessão.');
   await click('.auth-card details summary');await capture('login-alternativo','Entrada alternativa','Entrada → expandir a seção de acesso alternativo.');
-  await act('demo.recovery()');await capture('chave-recuperacao','Chave de recuperação','Criar conta pelo acesso alternativo → concluir cadastro.','Chave fictícia. Estado posterior ao cadastro; não foi criada uma conta.');
   await act('demo.shell()');await capture('amigos','Amigos','Abrir o app com sessão.','Pedidos, lives e amigos fictícios.');
   await reset();await capture('diretorio','Canal com duas lives','Entrar → selecionar servidor Amigos → canal Geral.');
   await click('[data-focuskey="toggle-members"]');await capture('membros-ocultos','Canal com membros recolhidos','Canal → ícone de membros no cabeçalho.');
@@ -104,7 +103,7 @@ try{
   await capture('player-destacado','Janela principal com player destacado','Abrir Mini-player → voltar à janela principal sem fechar a janela flutuante.');
   await send('Target.closeTarget',{targetId:popup.targetId});
   await reset();await act('demo.admin(true);demo.page("settings")');await textClick('Serviço de transmissão');await act("document.querySelector('.server-page').scrollTop=99999");await capture('admin-detalhes','Serviço de transmissão: detalhes','Conta autorizada → Conta → rolar até Serviço de transmissão.','Serviço fictício; nenhum provedor real alterado.');
-  await act('demo.login()');await textClick('Entrar sem Discord');await textClick('Entrar com chave');await capture('login-chave','Entrar com chave de recuperação','Entrada → Entrar sem Discord → Entrar com chave → usuário e chave.');
+  await act('demo.login()');await textClick('Entrar sem Discord');await textClick('Entrar com senha');await capture('login-senha','Entrar com senha','Entrada → Entrar sem Discord → Entrar com senha → usuário e senha.');
   await reset();await act("demo.page('share');demo.shareState({})");await act("document.querySelector('.share-diagnostics').open=true;document.querySelector('.server-page').scrollTop=99999");await capture('diagnostico-rodape','Diagnóstico da transmissão: conteúdo completo','Minha transmissão → Detalhes e diagnóstico → rolar até o fim.','Estado e métricas fictícios, sem medição de desempenho.');
   // Verificação do produto nos três temas, sem sessões remotas.
   for(const [theme,label] of [['dark','Cinema'],['light','Papel'],['contrast','Alto contraste']]) {

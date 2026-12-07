@@ -27,6 +27,10 @@ use madscreen_ipc::{
 use settings::Settings;
 use tauri::{AppHandle, Manager, State, WindowEvent};
 
+/// Mesmos argumentos WebView2 do `main` no Windows; janelas secundárias precisam coincidir.
+#[cfg(windows)]
+pub(crate) struct WebviewBrowserArgs(pub(crate) String);
+
 #[tauri::command]
 fn take_renderer_recovery(
     window: tauri::WebviewWindow,
@@ -100,6 +104,37 @@ fn save_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
 /// Compartilha pelo SFU da Cloudflare (Worker de sinalizaÃ§Ã£o). `url`/`token` vÃªm da sessÃ£o do
 /// app; sem eles o engine lÃª `MADSCREEN_CF_URL`/`MADSCREEN_CF_TOKEN` do ambiente ou do
 /// `server.env`. O token nunca Ã© gravado nem logado aqui.
+#[allow(clippy::too_many_arguments)]
+fn build_cloudflare_start_request(
+    height: u32,
+    fps: u32,
+    source: Option<SourceSpec>,
+    url: Option<String>,
+    token: Option<String>,
+    audio: Option<AudioRequest>,
+    channel_id: Option<String>,
+    direct_session_id: Option<String>,
+    ultra: Option<bool>,
+    av1: Option<bool>,
+) -> StartRequest {
+    StartRequest {
+        source: source.unwrap_or(SourceSpec::Picker),
+        quality: Quality { height, fps },
+        bitrate_bps: None,
+        livekit: None,
+        cloudflare: Some(CloudflareTarget {
+            url,
+            token,
+            channel_id,
+            direct_session_id,
+            profile_level_id: None,
+        }),
+        audio: audio.map(with_own_process),
+        ultra: ultra == Some(true),
+        av1: av1 == Some(true),
+    }
+}
+
 #[tauri::command]
 // Cada argumento é um campo nomeado da chamada vinda do frontend.
 #[allow(clippy::too_many_arguments)]
@@ -116,29 +151,30 @@ fn start_share_cloudflare(
     direct_session_id: Option<String>,
     selection_id: Option<u64>,
     fps_chosen: Option<bool>,
+    ultra: Option<bool>,
+    av1: Option<bool>,
 ) -> Result<(), String> {
     window_guard::validate(&app, &source, selection_id)?;
     let mut saved = settings::load(&app);
     saved.quality_height = height;
     saved.quality_fps = fps;
     saved.quality_fps_chosen |= fps_chosen == Some(true);
+    saved.ultra_enabled = ultra.unwrap_or(false);
     let _ = settings::save(&app, &saved);
     engine.start(
         &app,
-        StartRequest {
-            source: source.unwrap_or(SourceSpec::Picker),
-            quality: Quality { height, fps },
-            bitrate_bps: None,
-            livekit: None,
-            cloudflare: Some(CloudflareTarget {
-                url,
-                token,
-                channel_id,
-                direct_session_id,
-                profile_level_id: None,
-            }),
-            audio: audio.map(with_own_process),
-        },
+        build_cloudflare_start_request(
+            height,
+            fps,
+            source,
+            url,
+            token,
+            audio,
+            channel_id,
+            direct_session_id,
+            ultra,
+            av1,
+        ),
     )
 }
 
@@ -238,6 +274,25 @@ fn output_options(
     resolution::output_options((width, height), f64::from(fps), limits.unwrap_or_default())
 }
 
+/// Bitrate previsto para a qualidade escolhida, antes de uma live real.
+#[tauri::command]
+fn estimate_bitrate(width: u32, height: u32, fps: u32) -> u32 {
+    madscreen_ipc::resolution::auto_bitrate_bps(width, height, f64::from(fps))
+}
+
+#[tauri::command]
+fn request_end(app: AppHandle, engine: State<'_, Engine>) {
+    engine.request_end(&app);
+}
+#[tauri::command]
+fn cancel_end(app: AppHandle, engine: State<'_, Engine>) {
+    engine.cancel_end(&app);
+}
+#[tauri::command]
+fn retry_end(app: AppHandle, engine: State<'_, Engine>) {
+    engine.retry_end(&app);
+}
+
 #[tauri::command]
 fn stop_share(app: AppHandle, engine: State<'_, Engine>) {
     engine.stop(&app);
@@ -277,30 +332,6 @@ fn update_package() -> Option<&'static str> {
     None
 }
 
-#[tauri::command]
-async fn save_recovery_key(app: AppHandle, key: String) -> Result<bool, String> {
-    use tauri_plugin_dialog::DialogExt;
-
-    if key.len() > 128
-        || key.is_empty()
-        || !key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    {
-        return Err("Chave inválida.".into());
-    }
-    let path = app
-        .dialog()
-        .file()
-        .set_file_name("madscreen-chave-de-recuperacao.txt")
-        .add_filter("Texto", &["txt"])
-        .blocking_save_file();
-    let Some(path) = path else { return Ok(false) };
-    let path = path.into_path().map_err(|error| error.to_string())?;
-    std::fs::write(path, format!("{key}\n")).map_err(|error| error.to_string())?;
-    Ok(true)
-}
-
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -326,7 +357,6 @@ pub fn run() {
         .manage(renderer_recovery::RendererRecovery::default())
         .invoke_handler(tauri::generate_handler![
             take_renderer_recovery,
-            save_recovery_key,
             update_package,
             tray::close_live_controls,
             tray::open_share_from_tray,
@@ -336,6 +366,8 @@ pub fn run() {
             shortcuts::configure_live_shortcuts,
             #[cfg(any(windows, target_os = "linux"))]
             shortcuts::shortcut_platform,
+            #[cfg(any(windows, target_os = "linux"))]
+            shortcuts::desktop_name,
             set_software_video_decode,
             get_state,
             get_publisher_diagnostics,
@@ -349,7 +381,11 @@ pub fn run() {
             list_audio_apps,
             list_monitors,
             output_options,
+            estimate_bitrate,
             stop_share,
+            request_end,
+            cancel_end,
+            retry_end,
             set_share_privacy,
             foreground::get_foreground_suggestion,
             miniplayer::prepare_miniplayer,
@@ -371,9 +407,12 @@ pub fn run() {
                 miniplayer::new_window(&popup_app, url, features)
             });
             #[cfg(windows)]
-            let builder = builder.additional_browser_args(&video_playout::browser_args(
-                settings::load(app.handle()).software_video_decode,
-            ));
+            let builder = {
+                let browser_args =
+                    video_playout::browser_args(settings::load(app.handle()).software_video_decode);
+                app.manage(WebviewBrowserArgs(browser_args.clone()));
+                builder.additional_browser_args(&browser_args)
+            };
             let window = builder.build()?;
             #[cfg(windows)]
             renderer_recovery_sys::install(
@@ -430,4 +469,29 @@ pub fn run() {
             eprintln!("falha ao iniciar o madscreen: {e}");
             std::process::exit(1);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_cloudflare_start_request;
+
+    #[test]
+    fn cloudflare_start_request_carries_ultra_only_when_true() {
+        for (input, expected) in [(None, false), (Some(false), false), (Some(true), true)] {
+            let req = build_cloudflare_start_request(
+                1080, 60, None, None, None, None, None, None, input, None,
+            );
+            assert_eq!(req.ultra, expected);
+        }
+    }
+
+    #[test]
+    fn cloudflare_start_request_carries_av1_only_when_true() {
+        for (input, expected) in [(None, false), (Some(false), false), (Some(true), true)] {
+            let req = build_cloudflare_start_request(
+                1080, 60, None, None, None, None, None, None, None, input,
+            );
+            assert_eq!(req.av1, expected);
+        }
+    }
 }

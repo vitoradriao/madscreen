@@ -82,6 +82,11 @@ pub fn list(exclude_pid: Option<u32>, monitors_only: bool) -> Result<SourceList>
     })()
     .unwrap_or((None, None));
     let nvenc_available = Some(probe.is_some());
+    let nvenc_av1_available = Some(probe.as_ref().is_some_and(|p| {
+        p.codecs
+            .iter()
+            .any(|c| c.codec == madscreen_encode::VideoCodec::Av1)
+    }));
     let encoder = probe
         .as_ref()
         .and_then(crate::limits::h264_limits)
@@ -91,6 +96,7 @@ pub fn list(exclude_pid: Option<u32>, monitors_only: bool) -> Result<SourceList>
         monitors,
         encoder,
         nvenc_available,
+        nvenc_av1_available,
         gpu_vendor_id,
     })
 }

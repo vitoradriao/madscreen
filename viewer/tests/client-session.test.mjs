@@ -8,6 +8,21 @@ const session = { token: "t", exp: 9_999_999_999, user: { id: "u", username: "u"
 const reply = (status, body) => new Response(JSON.stringify(body), { status });
 const revoked = () => reply(401, { error: "sessao_revogada", message: "Esta sessão foi encerrada." });
 
+test("cadastro e entrada enviam senha sem alterar espaços ou acentos", async () => {
+  const requests = [];
+  globalThis.fetch = async (url, options) => {
+    requests.push([new URL(url).pathname, JSON.parse(options.body)]);
+    return reply(200, session);
+  };
+  const client = new MadClient("https://w.example");
+  await client.register("ana", " senha ç ", "ABCD-1234");
+  await client.login("ana", " senha ç ");
+  assert.deepEqual(requests, [
+    ["/auth/register", { username: "ana", password: " senha ç ", code: "ABCD-1234", acceptInvite: true }],
+    ["/auth/login", { username: "ana", password: " senha ç " }],
+  ]);
+});
+
 test("sessão revogada pelo Worker: logout só esquece o token local", async () => {
   globalThis.fetch = async () => revoked();
   const client = new MadClient("https://w.example", session);
@@ -22,11 +37,15 @@ test("erro de rede no logout continua sendo erro e mantém a sessão", async () 
   assert.ok(client.session);
 });
 
-test("troca de chave sem token (Worker antigo) preserva a sessão atual", async () => {
-  globalThis.fetch = async () => reply(200, { recoveryKey: "AAAAA-BBBBB-CCCCC-DDDDD", user: session.user });
+test("troca de senha envia os valores e atualiza a sessão", async () => {
+  globalThis.fetch = async (url, options) => {
+    assert.equal(new URL(url).pathname, "/api/me/password");
+    assert.deepEqual(JSON.parse(options.body), { current: "chave antiga", password: "nova senha" });
+    return reply(200, { ...session, token: "novo" });
+  };
   const client = new MadClient("https://w.example", session);
-  assert.equal((await client.rotateRecoveryKey()).recoveryKey, "AAAAA-BBBBB-CCCCC-DDDDD");
-  assert.equal(client.session.token, "t");
+  await client.changePassword("chave antiga", "nova senha");
+  assert.equal(client.session.token, "novo");
 });
 
 test("fechamento 4001 do hub confirma a sessão na hora, sem esperar 3 falhas", async () => {

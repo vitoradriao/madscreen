@@ -18,13 +18,11 @@ export async function checkMiniPlayerLayout(client: MadClient, sendTracks: (user
     layout.watch({username:"carol",displayName:"Carol"});await flush();sendTracks("carol");await flush();
     const videos=[...layout.root.querySelectorAll("video")];
     const other=videos[1].srcObject,first=videos[0].srcObject;
-    const buttons=[...layout.root.querySelectorAll<HTMLButtonElement>("button")].filter(b=>b.textContent==="Mini-player");
-    check(buttons.length===2,"Duas lives recebem controle de mini-player por tela");
-    buttons[0].click();await flush();
-    check(opens===1&&layout.count===2&&videos[0].ownerDocument===iframe.contentDocument&&videos[0].srcObject===first
-      && videos[1].ownerDocument===document&&videos[1].srcObject===other,"Destacar uma live não altera mídia ou sessão da outra");
+    await layout.openMiniPlayer();await flush();
+    check(opens===1&&layout.count===2&&videos[1].ownerDocument===iframe.contentDocument&&videos[1].srcObject===other
+      && videos[0].ownerDocument===document&&videos[0].srcObject===first,"Destacar uma live não altera mídia ou sessão da outra");
     layout.stop();await flush();
-    check(closes===1&&videos[0].ownerDocument===document&&videos.every(v=>v.srcObject===null),"Stop/logout devolve palco e encerra mídias das duas telas sem janela órfã");
+    check(closes===1&&videos[1].ownerDocument===document&&videos.every(v=>v.srcObject===null),"Stop/logout devolve palco e encerra mídias das duas telas sem janela órfã");
   } finally {layout.dispose();layout.root.remove();iframe.remove();}
 
   let complete: ((handle:{close():void})=>void) | null=null;
@@ -33,7 +31,7 @@ export async function checkMiniPlayerLayout(client: MadClient, sendTracks: (user
   document.body.append(late.root);
   try {
     late.watch({username:"bob",displayName:"Bob"});await flush();sendTracks("bob");await flush();
-    [...late.root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="Mini-player")!.click();
+    void late.openMiniPlayer();
     await flush();late.stop();
     const resolve=complete as ((handle:{close():void})=>void)|null;
     resolve?.({close(){lateCloses++;}});

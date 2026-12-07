@@ -44,3 +44,8 @@ await build({
 await import(clientSessionOutput.href);
 
 await import("./tests/chrome-launch.test.mjs");
+
+// Máquina de estados do encerramento da live.
+const endingOutput = new URL("../target/viewer-tests/share-ending.test.mjs", import.meta.url);
+await build({ entryPoints: [fileURLToPath(new URL("tests/share-ending.test.ts", import.meta.url))], bundle: true, outfile: fileURLToPath(endingOutput), platform: "node", format: "esm", target: "es2022" });
+await import(endingOutput.href);

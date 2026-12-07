@@ -21,32 +21,32 @@ export function createUpdateNotice(updates: UpdateController): UpdateNotice {
   let live = false;
   let dismissed: UpdateStatus | null = null;
   let current: UpdateStatus = updates.status;
+  let lastAvailable: Extract<UpdateStatus, { kind: "available" }> | null = current.kind === "available" ? current : null;
 
   const button = (label: string, kind: string, onClick: () => void): HTMLButtonElement => {
-    const node = el("button", { class: `btn sm ${kind}`, type: "button", textContent: label });
+    const node = el("button", { class: kind ? `btn sm ${kind}` : "btn sm", type: "button", textContent: label });
     node.addEventListener("click", onClick);
     return node;
   };
-  const later = (): HTMLButtonElement => button("Depois", "ghost", () => { dismissed = current; render(); });
+  const activeStatus = (): UpdateStatus => current.kind === "downloading" && current.background && lastAvailable ? lastAvailable : current;
+  const later = (): HTMLButtonElement => button("Depois", "", () => { dismissed = activeStatus(); render(); });
   const head = (iconName: "download" | "refresh", title: string, sub: string, closable: boolean): HTMLElement => {
-    const close = closable ? button("", "ghost icon-only", () => { dismissed = current; render(); }) : null;
+    const close = closable ? button("", "ghost icon-only", () => { dismissed = activeStatus(); render(); }) : null;
     if (close) { close.append(svg(icon("x", "sm"))); close.setAttribute("aria-label", "Fechar aviso"); }
     return el("div", { class: "update-head" }, svg(icon(iconName)), el("div", { class: "grow" }, el("strong", { textContent: title }), el("span", { class: "muted small", textContent: sub })), close);
   };
 
   function render(): void {
-    const status = current;
+    const status = activeStatus();
     root.classList.remove("error");
     if (status.kind === "available") {
       if (dismissed === status) { root.hidden = true; return; }
-      const install = (): void => { void updates.install(); };
       root.replaceChildren(
-        live
-          ? head("download", "Atualizar agora encerra sua live", `A versão ${status.version} reinicia o app. Quem assiste perde a transmissão até você voltar.`, true)
-          : head("download", `madscreen ${status.version} disponível`, `Você usa a ${status.currentVersion}. O app fecha e abre de novo para instalar.`, true),
+        head("download", `madscreen ${status.version} disponível`,
+          live ? "Você está ao vivo. A instalação espera você encerrar." : "Leva menos de 1 minuto. A janela reinicia.", true),
         el("div", { class: "update-actions" }, later(),
-          live ? button("Instalar quando eu encerrar a live", "primary", () => updates.scheduleInstall()) : null,
-          button(live ? "Atualizar e reiniciar agora" : "Atualizar e reiniciar", live ? "" : "primary", install)),
+          live ? button("Instalar ao encerrar a live", "primary", () => updates.scheduleInstall())
+            : button("Atualizar e reiniciar", "primary", () => { void updates.install(); })),
       );
       root.hidden = false;
       return;
@@ -60,7 +60,7 @@ export function createUpdateNotice(updates: UpdateController): UpdateNotice {
     if (status.kind === "downloading") {
       const label = status.percent === null ? `${status.megabytes.toFixed(1)} MB` : `${status.percent}%`;
       const bar = el("div", { class: "update-bar" }, el("span", {}));
-      (bar.firstElementChild as HTMLElement).style.width = `${status.percent ?? 0}%`;
+      (bar.firstElementChild as HTMLElement).style.transform = `scaleX(${Math.max(0, Math.min(100, status.percent ?? 0)) / 100})`;
       root.replaceChildren(head("download", `Baixando a ${status.version}… ${label}`, "Você pode continuar usando o app.", false), bar);
       root.hidden = false;
       return;
@@ -83,7 +83,7 @@ export function createUpdateNotice(updates: UpdateController): UpdateNotice {
     root.hidden = true;
   }
 
-  const unsubscribe = updates.subscribe(status => { current = status; render(); });
+  const unsubscribe = updates.subscribe(status => { if (status.kind === "available") lastAvailable = status; current = status; render(); });
   return {
     root,
     setLive(next) {

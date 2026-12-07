@@ -18,8 +18,7 @@ use madscreen_encode::{
     platform::{self, GpuSample, GpuSampler, Timer, qpc, qpc_frequency},
 };
 use madscreen_ipc::resolution::{
-    HEIGHT_NATIVE, PlanError, auto_bitrate_bps, h264_level_from_profile_level_id,
-    h264_profile_level_id, plan_output,
+    HEIGHT_NATIVE, PlanError, h264_level_from_profile_level_id, h264_profile_level_id, plan_output,
 };
 use std::{
     collections::VecDeque,
@@ -99,6 +98,22 @@ fn restore_capture_cadence(
     }
 }
 
+fn ultra_fallback_bitrate_bps(
+    options: &Options,
+    base: &EncoderConfig,
+    preset: Preset,
+) -> Result<Option<u32>> {
+    if !(options.ultra && options.bitrate_auto) {
+        return Ok(None);
+    }
+    let mut normal = options.clone();
+    normal.ultra = false;
+    let mut config = normal.config(base.width, base.height, preset)?;
+    config.h264_level = base.h264_level;
+    config.clamp_h264_bitrate();
+    Ok(Some(config.bitrate_bps))
+}
+
 #[cfg(test)]
 mod compatibility_policy_tests {
     use super::*;
@@ -152,6 +167,32 @@ mod compatibility_policy_tests {
                 ReductionPreference::Automatic
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn ultra_fallback_bitrate_only_triggers_when_ultra_and_auto() -> Result<()> {
+        let mut options = Options::try_parse_from(["encode", "--fps", "60"])?;
+        options.bitrate_auto = true;
+        options.ultra = true;
+        let base = options.config(1920, 1080, Preset::P1)?;
+        assert_eq!(
+            ultra_fallback_bitrate_bps(&options, &base, Preset::P1)?,
+            Some(14_000_000)
+        );
+
+        options.ultra = false;
+        assert_eq!(
+            ultra_fallback_bitrate_bps(&options, &base, Preset::P1)?,
+            None
+        );
+
+        options.ultra = true;
+        options.bitrate_auto = false;
+        assert_eq!(
+            ultra_fallback_bitrate_bps(&options, &base, Preset::P1)?,
+            None
+        );
         Ok(())
     }
 }
@@ -417,9 +458,10 @@ impl Output {
         config: &EncoderConfig,
         governor_enabled: bool,
         governor_cpu_signals: bool,
+        ultra_active: bool,
     ) -> Result<Self> {
         #[cfg(not(feature = "publish"))]
-        let _ = (governor_enabled, governor_cpu_signals);
+        let _ = (governor_enabled, governor_cpu_signals, ultra_active);
         if options.publishing() {
             #[cfg(feature = "publish")]
             return Ok(Self::Live(Box::new(crate::publish::Live::connect(
@@ -427,6 +469,7 @@ impl Output {
                 config,
                 governor_enabled,
                 governor_cpu_signals,
+                ultra_active,
             )?)));
             #[cfg(not(feature = "publish"))]
             anyhow::bail!("publicação exige compilar com --features publish");
@@ -478,6 +521,15 @@ impl Output {
         match self {
             #[cfg(feature = "publish")]
             Self::Live(live) => live.set_audio_muted(muted),
+            _ => {}
+        }
+    }
+    fn set_video_paused(&self, paused: bool) {
+        #[cfg(not(feature = "publish"))]
+        let _ = paused;
+        match self {
+            #[cfg(feature = "publish")]
+            Self::Live(live) => live.set_video_paused(paused),
             _ => {}
         }
     }
@@ -808,10 +860,17 @@ pub(crate) fn run_profile(
         },
     );
     let mut options = options.clone();
-    if options.bitrate_auto {
-        options.bitrate = auto_bitrate_bps(size.width, size.height, fps);
-    }
     let mut config = options.config(size.width, size.height, preset)?;
+    if config.codec == VideoCodec::Av1
+        && options.av1_preferred
+        && !probe
+            .as_ref()
+            .is_some_and(|p| p.codecs.iter().any(|c| c.codec == VideoCodec::Av1))
+    {
+        tracing::warn!("AV1 indisponível nesta GPU; usando H.264");
+        config.codec = VideoCodec::H264;
+    }
+    let av1_fallback = options.av1_preferred && config.codec != VideoCodec::Av1;
     config.h264_level = plan.as_ref().map(|p| p.level);
     config.clamp_h264_bitrate();
     options.bitrate = config.bitrate_bps;
@@ -857,7 +916,7 @@ pub(crate) fn run_profile(
         tracing::warn!("AV1 indisponível; perfil usará HEVC");
         config.codec = VideoCodec::Hevc;
     }
-    let base_config = config.clone();
+    let mut base_config = config.clone();
     let input = match options.input {
         InputArg::Nv12 => InputFormat::Nv12,
         InputArg::Bgra => InputFormat::Bgra,
@@ -877,15 +936,47 @@ pub(crate) fn run_profile(
         InputFormat::Nv12 => "nv12",
         InputFormat::Bgra => "bgra/ARGB",
     };
-    let mut encoder = AutoEncoder::new(
+    let mut encoder = AutoEncoder::new_with_ultra(
         &gpu,
         config.clone(),
         converter.textures(),
         input == InputFormat::Bgra,
         options.encoder.requested(),
+        options.ultra,
     )?;
     let mut encoder_kind = encoder.kind();
     config = madscreen_encode::config::effective_config(encoder_kind, &config);
+    let ultra_decision = if options.ultra {
+        let (effective, decision) =
+            madscreen_encode::config::ultra_overrides(encoder_kind, &config);
+        config = effective;
+        Some(decision)
+    } else {
+        None
+    };
+    let mut first_fallback_reason: Option<String> = None;
+    if ultra_decision.is_some_and(|d| !d.active) {
+        if let Some(bitrate) = ultra_fallback_bitrate_bps(options, &base_config, preset)? {
+            base_config.bitrate_bps = bitrate;
+            first_fallback_reason = encoder.fallback_reason().map(Into::into);
+            drop(encoder);
+            encoder = AutoEncoder::new_with_ultra(
+                &gpu,
+                base_config.clone(),
+                converter.textures(),
+                input == InputFormat::Bgra,
+                Some(encoder_kind),
+                false,
+            )?;
+            config = madscreen_encode::config::effective_config(encoder_kind, &base_config);
+            reportln!(
+                options.ipc;
+                "Ultra indisponível em {}; taxa automática normal {} bps",
+                encoder_kind.name(),
+                bitrate
+            );
+        }
+    }
     let mut governor_enabled =
         options.publishing() && options.governor_enabled(encoder_kind, config.compat_tuning);
     let selected_reduction_preference = reduction_preference(
@@ -919,23 +1010,14 @@ pub(crate) fn run_profile(
             }
         }
     }
-    let mut corpus = Vec::new();
-    if let Some(directory) = &options.synthetic_frames {
-        anyhow::ensure!(capture.is_none(), "corpus exige fonte sintetica");
-        let expected = source_size.0 as usize * source_size.1 as usize * 4;
-        anyhow::ensure!(
-            expected <= 64 * 1024 * 1024,
-            "quadro de corpus maior que 64 MiB"
-        );
-        for index in 0..8 {
-            let path = directory.join(format!("{index:03}.bgra"));
-            anyhow::ensure!(
-                std::fs::metadata(&path)?.len() == expected as u64,
-                "corpus BGRA com tamanho incorreto"
-            );
-            corpus.push(std::fs::read(path)?);
-        }
-    }
+    let mut corpus = options
+        .synthetic_frames
+        .as_deref()
+        .map(|path| {
+            anyhow::ensure!(capture.is_none(), "corpus exige fonte sintetica");
+            crate::corpus::CorpusSource::open(path, source_size.0, source_size.1)
+        })
+        .transpose()?;
     let mut synthetic = Vec::with_capacity(ring_size);
     if capture.is_none() {
         for _ in 0..ring_size {
@@ -982,16 +1064,22 @@ pub(crate) fn run_profile(
             &config,
             governor_enabled,
             governor_cpu_signals,
+            ultra_decision.is_some_and(|decision| decision.active),
         )
         .map_err(|error| {
-            let error = if options.publishing() {
+            let code = if options.av1_preferred && config.codec == VideoCodec::Av1 {
+                madscreen_ipc::ErrorCode::Av1Unavailable
+            } else {
+                madscreen_ipc::ErrorCode::Transport
+            };
+            let error = if code == madscreen_ipc::ErrorCode::Av1Unavailable {
+                anyhow::anyhow!("O servidor não aceitou AV1")
+            } else if options.publishing() {
                 publish_diagnostic(error, encoder_kind.name(), &config)
             } else {
                 error
             };
-            error.context(crate::ipc::FailureStage(
-                madscreen_ipc::ErrorCode::Transport,
-            ))
+            error.context(crate::ipc::FailureStage(code))
         })?,
         csv: frames_csv,
         measurements: Measurements::new(),
@@ -1048,7 +1136,7 @@ pub(crate) fn run_profile(
     let mut neutral_source: Option<SyntheticSource> = None;
     let mut minimum_acquisition_qpc = i64::MIN;
     if let Some(session) = session {
-        session.started(options, &config, plan.as_ref(), encoder_kind)?;
+        session.started(options, &config, plan.as_ref(), encoder_kind, av1_fallback)?;
         if let Some((active, failed)) = collector.output.audio_status() {
             session.emit(&madscreen_ipc::Event::Audio { active, failed })?;
         }
@@ -1181,6 +1269,7 @@ pub(crate) fn run_profile(
             } else {
                 machine.confirm_resume(operation, true)?;
             }
+            collector.output.set_video_paused(neutral);
             if let Some(session) = session {
                 session.emit(&madscreen_ipc::Event::Privacy {
                     operation,
@@ -1265,17 +1354,28 @@ pub(crate) fn run_profile(
                     ring_size,
                 )?;
                 next_converter.set_query_delay(options.gpu_query_delay_ms);
-                let next_encoder = AutoEncoder::new(
+                let next_encoder = AutoEncoder::new_with_ultra(
                     &gpu,
                     requested_config.clone(),
                     next_converter.textures(),
                     input == InputFormat::Bgra,
                     Some(encoder_kind),
+                    options.ultra,
                 )?;
+                if requested_config.codec == VideoCodec::Av1
+                    && next_encoder.kind() != madscreen_encode::backend::BackendKind::Nvenc
+                {
+                    anyhow::bail!("AV1 parou nesta GPU");
+                }
                 let effective = madscreen_encode::config::effective_config(
                     next_encoder.kind(),
                     &requested_config,
                 );
+                let effective = if options.ultra {
+                    madscreen_encode::config::ultra_overrides(next_encoder.kind(), &effective).0
+                } else {
+                    effective
+                };
                 let preference = reduction_preference(
                     options,
                     next_encoder.kind(),
@@ -1314,6 +1414,11 @@ pub(crate) fn run_profile(
                         height = config.height,
                         "Saída do encoder recriada após troca de resolução"
                     );
+                }
+                Err(error) if requested_config.codec == VideoCodec::Av1 => {
+                    return Err(error.context(crate::ipc::FailureStage(
+                        madscreen_ipc::ErrorCode::Av1Unavailable,
+                    )));
                 }
                 Err(error) => {
                     tracing::warn!(%error, "Troca de resolução falhou; mantendo encoder anterior e desligando ajuste automático");
@@ -1377,8 +1482,8 @@ pub(crate) fn run_profile(
                     }
                 } else if !synthetic.is_empty() {
                     converter.begin_frame(slot);
-                    let frame = if !corpus.is_empty() {
-                        synthetic[slot].upload(&corpus[produced as usize % corpus.len()])?
+                    let frame = if let Some(source) = corpus.as_mut() {
+                        synthetic[slot].upload(source.next_frame(produced)?)?
                     } else if matches!(options.synthetic, SyntheticArg::Static)
                         && lab_animate_at.is_none_or(|at| std::time::Instant::now() < at)
                     {
@@ -1532,6 +1637,8 @@ pub(crate) fn run_profile(
             let capture_now = capture_stats(&capture)?;
             let mut diagnostic = collector.output.diagnostic_sample();
             if let Some(sample) = &mut diagnostic {
+                sample.ultra_tuning = ultra_decision
+                    .map(|decision| tuning_decision(decision.active, decision.reason));
                 sample.frames_submitted = produced;
                 sample.captured_frames = capture_now.map(|stats| stats.frames);
                 sample.capture_overwritten = capture_now.map(|stats| stats.overwritten);
@@ -1547,7 +1654,10 @@ pub(crate) fn run_profile(
                 sample.pacing_intervals_skipped = skipped;
                 sample.inflight = slots.count();
                 sample.encoder = Some(encoder_kind.id().into());
-                sample.encoder_fallback = encoder.fallback_reason().map(Into::into);
+                sample.encoder_fallback = encoder
+                    .fallback_reason()
+                    .map(Into::into)
+                    .or_else(|| first_fallback_reason.clone());
                 sample.output_width = Some(config.width);
                 sample.output_height = Some(config.height);
                 sample.fps_target = Some(config.fps.as_f64());

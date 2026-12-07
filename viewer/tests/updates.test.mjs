@@ -228,4 +228,82 @@ async function flush() { for (let i = 0; i < 10; i++) await Promise.resolve(); }
   ctl.dispose();
 }
 
+function memoryPrefs(initial) {
+  let value = { ...initial };
+  return { get: () => ({ ...value }), set(next) { value = { ...next }; } };
+}
+
+// (a) autoDownload: true baixa em segundo plano uma vez, termina em available e install() reaproveita.
+{
+  const log = [];
+  const prefs = memoryPrefs({ autoCheck: true, autoDownload: true });
+  const ctl = createUpdateController({ check: async () => fakeUpdate("0.1.8", log), prepareInstall: async () => { log.push("prepare"); } }, fakeTimers(), prefs);
+  await ctl.check();
+  await flush();
+  assert.deepEqual(log, ["download 0.1.8"]);
+  assert.equal(ctl.status.kind, "available");
+  await ctl.install();
+  assert.deepEqual(log, ["download 0.1.8", "prepare", "install 0.1.8 restart=true"]);
+  ctl.dispose();
+}
+
+// (b) autoCheck: false não chama backend.check ao disparar o timer e reagenda.
+{
+  const timers = fakeTimers();
+  let checks = 0;
+  const prefs = memoryPrefs({ autoCheck: false, autoDownload: false });
+  const ctl = createUpdateController({ check: async () => { checks++; return null; }, prepareInstall: async () => {} }, timers, prefs);
+  ctl.start();
+  await timers.advance(UPDATE_FIRST_CHECK_DELAY_MS);
+  assert.equal(checks, 0);
+  assert.equal(timers.count(), 1);
+  await timers.advance(UPDATE_CHECK_INTERVAL_MS);
+  assert.equal(checks, 0);
+  assert.equal(timers.count(), 1);
+  ctl.dispose();
+}
+
+// (c) install() durante o download em segundo plano espera e instala uma vez só.
+{
+  const log = [];
+  const update = fakeUpdate("0.1.8", log);
+  let release;
+  const orig = update.download.bind(update);
+  update.download = async cb => { await new Promise(r => { release = r; }); await orig(cb); };
+  const prefs = memoryPrefs({ autoCheck: true, autoDownload: true });
+  const ctl = createUpdateController({ check: async () => update, prepareInstall: async () => { log.push("prepare"); } }, fakeTimers(), prefs);
+  await ctl.check();
+  await flush();
+  assert.equal(ctl.status.kind, "downloading");
+  assert.equal(ctl.status.background, true);
+  const pending = ctl.install();
+  await flush();
+  assert.deepEqual(log, []);
+  release();
+  await pending;
+  assert.deepEqual(log, ["download 0.1.8", "prepare", "install 0.1.8 restart=true"]);
+  ctl.dispose();
+}
+
+// (d) scheduleInstall() com live durante download em segundo plano vira e permanece scheduled.
+{
+  const log = [];
+  const update = fakeUpdate("0.1.8", log);
+  let release;
+  const orig = update.download.bind(update);
+  update.download = async cb => { await new Promise(r => { release = r; }); await orig(cb); };
+  const prefs = memoryPrefs({ autoCheck: true, autoDownload: true });
+  const ctl = createUpdateController({ check: async () => update, prepareInstall: async () => { log.push("prepare"); } }, fakeTimers(), prefs);
+  await ctl.check();
+  await flush();
+  ctl.setLive(true);
+  ctl.scheduleInstall();
+  assert.equal(ctl.status.kind, "scheduled");
+  release();
+  await flush();
+  assert.equal(ctl.status.kind, "scheduled");
+  assert.deepEqual(log, ["download 0.1.8"]);
+  ctl.dispose();
+}
+
 console.log("updates: ok");

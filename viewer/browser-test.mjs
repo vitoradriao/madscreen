@@ -27,7 +27,6 @@ try {
   socket.onmessage=event=>{const value=JSON.parse(event.data);if(value.method==="Runtime.exceptionThrown")errors.push(value.params.exceptionDetails.text);if(value.id){const item=pending.get(value.id);if(item){pending.delete(value.id);value.error?item.reject(value.error):item.resolve(value.result);}}};
   const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++sequence;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));});
   await send("Network.enable");
-  await send("Network.setBlockedURLs",{urls:["https://cdn.openai.com/*"]});
   await send("DOM.enable");await send("CSS.enable");
   await send("Runtime.enable");await send("Emulation.setFocusEmulationEnabled",{enabled:true});
   await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
@@ -44,12 +43,39 @@ try {
       if(value.exceptionDetails)throw Error(value.exceptionDetails.text);
       return value.result.value;
     };
+    if (process.env.MADSCREEN_B05_REFERENCE) {
+      const ref = (await readFile(process.env.MADSCREEN_B05_REFERENCE)).toString("base64");
+      await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+      await evaluate(`(() => {
+        window.b05SavedBody = document.createDocumentFragment(); while(document.body.firstChild) window.b05SavedBody.append(document.body.firstChild);
+        const style=document.createElement('style'); style.id='ending-capture'; style.textContent=${JSON.stringify(appCss)} + '.capture-grid { display:grid; grid-template-columns: 1fr 1fr; gap:16px; color:#f4f5f7; background:#08090d; padding:16px; } .capture-grid img { width:100%; } .capture-bars {display:grid;gap:20px;align-content:start} .capture-bars .share-toast { position:static; transform:none; max-width:none }'; document.head.append(style);
+        const grid=document.createElement('div');grid.className='capture-grid';
+        const image=document.createElement('img');image.src='data:image/png;base64,${ref}';grid.append(image);
+        const bars=document.createElement('div');bars.className='capture-bars';
+        for(let i=0;i<3;i++){const row=document.createElement('div'); row.innerHTML=window.endingCapture[i]+window.trayEndingCapture[i]; bars.append(row);}
+        grid.append(bars);document.body.append(grid); bars.querySelector("button")?.focus();
+      })()`);
+      await new Promise(resolve=>setTimeout(resolve,100));
+      const shot=await send('Page.captureScreenshot',{format:'png'});
+      await writeFile(path.join(output,'b05-referencia-e-estados.png'),Buffer.from(shot.data,'base64'));
+      await evaluate(`document.getElementById('ending-capture').remove(); document.body.replaceChildren(window.b05SavedBody);`);
+    }
     result.renderedFonts=[];
     await evaluate(`(() => {
       const style=document.createElement('style');style.id='picker-suggestion-qa';style.textContent=${JSON.stringify(appCss)}+${JSON.stringify(pickerCss)};document.head.append(style);
       const template=document.createElement('template');template.innerHTML=window.pickerSuggestionHtml;document.body.append(template.content);
       const image=new Image();image.src='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1936" height="1048"><rect width="1936" height="1048" fill="black"/></svg>');document.querySelector('.pk-suggestion .pk-thumb').replaceChildren(image);
     })()`);
+    const liveControlsFit = await evaluate(`(() => {
+      const template = document.createElement('template'); template.innerHTML = window.liveControlsUiHtml;
+      const root = template.content.firstElementChild; Object.assign(root.style, { width: '300px', height: '360px', minHeight: '360px' });
+      document.body.append(root); const host = root.getBoundingClientRect();
+      const fits = [...root.querySelectorAll('button:not([hidden])')].every(button => {
+        const rect = button.getBoundingClientRect(); return rect.bottom <= host.top + 360 && rect.right <= host.left + 300;
+      });
+      root.remove(); return fits;
+    })()`);
+    if (!liveControlsFit) throw Error('Controles da live não cabem na janela de 300×360');
     result.pickerSuggestion=[];
     for(const [width,height] of [[1235,770],[860,660],[540,600]]) {
       await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
@@ -77,7 +103,7 @@ try {
         const {fonts} = await send('CSS.getPlatformFontsForNode', {nodeId});
         if (!fonts.length) continue;
         result.renderedFonts.push({view,selector,fonts});
-        const family = counters.includes(selector) ? 'Geist Mono' : 'Geist';
+        const family = 'Geist';
         if (fonts.some(font => font.glyphCount > 0 && (!font.isCustomFont || font.familyName !== family))) {
           throw Error('Fonte incorreta em ' + view + ' ' + selector + ': ' + JSON.stringify(fonts));
         }
@@ -126,6 +152,20 @@ try {
       throw Error('Foco, movimento reduzido ou vidro sólido divergiram: ' + JSON.stringify(baseStyles));
     }
     result.checks.push('Foco de 2/3 px, movimento reduzido e vidro sólido respeitam os tokens');
+    const liveContrast = await evaluate(`(() => {
+      const root = document.documentElement, previous = root.getAttribute('data-theme');
+      root.dataset.theme = 'contrast';
+      const badge = document.createElement('span'); badge.className = 'badge live'; document.body.append(badge);
+      const rgb = value => value.match(/[0-9.]+/g).slice(0, 3).map(Number).map(channel => {
+        const c = channel / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      const luminance = value => { const [r,g,b] = rgb(value); return 0.2126*r + 0.7152*g + 0.0722*b; };
+      const style = getComputedStyle(badge), a = luminance(style.color), b = luminance(style.backgroundColor);
+      badge.remove(); if (previous === null) root.removeAttribute('data-theme'); else root.setAttribute('data-theme', previous);
+      return (Math.max(a,b) + 0.05) / (Math.min(a,b) + 0.05);
+    })()`);
+    if (liveContrast < 7) throw Error('Contraste do selo ao vivo insuficiente: ' + liveContrast);
+    result.checks.push('Selo ao vivo em alto contraste atinge 7:1');
     const overlayBackgrounds=await evaluate(`(() => [...document.querySelectorAll('.stage .controls > .btn')].map(button=>getComputedStyle(button).backgroundColor))()`);
     if(!overlayBackgrounds.length||overlayBackgrounds.some(color=>color==='transparent'||color==='rgba(0, 0, 0, 0)'))throw Error('Controles sem fundo proprio perdem contraste sobre video claro');
     result.checks.push('Ajuda e tela cheia mantêm fundo opaco sobre vídeo claro');
@@ -174,7 +214,7 @@ try {
       await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
       geometry.push(...await inspect(`Duas telas ${width}x${height}`));
     }
-    await evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Trocar destaque').click()`);
+    await evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Destaque').click()`);
     for(const [width,height] of [[1920,1080],[800,900]]) {
       await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
       geometry.push(...await inspect(`Destaque 70/30 ${width}x${height}`));
@@ -231,7 +271,7 @@ try {
     if(geometry.at(-1).bars[0]<=0)throw Error('Esperadas barras pretas laterais em 21:9');
     const screenshot=await send('Page.captureScreenshot',{format:'png'});
     await writeFile(path.join(output,'aspect-ratio-ultrawide.png'),Buffer.from(screenshot.data,'base64'));
-    // A navegação unificada usa flex: margens auto não podem encolher o player.
+    // No player imersivo (telas 07 e 09) o vídeo ocupa a janela inteira, com detalhes abertos ou fechados.
     await evaluate(`(() => {
       const {shell,view}=window.layoutFixture;
       view.parentElement.className='server-page watching';
@@ -244,15 +284,14 @@ try {
         await evaluate(`document.querySelector('.watch-diagnostics').open=${open}`);
         geometry.push(...await inspect(`Navegação unificada ${width}x${height}, detalhes ${open}`));
         const bounds=await evaluate(`(() => {
-          const {view}=window.layoutFixture,parent=view.parentElement;
-          const css=getComputedStyle(parent);
-          return {available:parent.clientWidth-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight),width:view.getBoundingClientRect().width};
+          const r=window.layoutFixture.view.getBoundingClientRect();
+          return {left:r.left,width:r.width,viewport:window.innerWidth};
         })()`);
         result.watchWidth.push({viewport:[width,height],open,...bounds});
-        if(Math.abs(bounds.available-bounds.width)>1)throw Error('Player encolheu com detalhes '+open+': '+JSON.stringify(bounds));
+        if(Math.abs(bounds.left)>1||Math.abs(bounds.viewport-bounds.width)>1)throw Error('Player não ocupa a janela com detalhes '+open+': '+JSON.stringify(bounds));
       }
     }
-    result.checks.push('Player ocupa toda a largura na navegação unificada com detalhes fechados, abertos e fechados novamente');
+    result.checks.push('Player ocupa a janela inteira com detalhes fechados, abertos e fechados novamente');
     await send('Emulation.setDeviceMetricsOverride',{width:1920,height:1080,deviceScaleFactor:1,mobile:false});
     const watchScreenshot=await send('Page.captureScreenshot',{format:'png'});
     await writeFile(path.join(output,'watch-details-closed.png'),Buffer.from(watchScreenshot.data,'base64'));
@@ -280,14 +319,22 @@ try {
     result.checks.push('Vídeo 1080p sem corte em 21:9, 16:9, janela pequena, duas telas, miniatura e tela cheia');
     result.geometry=geometry;
     await send('Emulation.setDeviceMetricsOverride',{width:1020,height:800,deviceScaleFactor:1,mobile:false});
-    const liveControlsFit=await evaluate(`(() => {
-      if(!window.shareUiHtml) return false;
+    const shareControlsFit=await evaluate(`(() => {
+      if(!window.shareUiHtml) return {live:false,apply:false};
       document.body.innerHTML='<div class="shell"><aside class="sidebar">'+window.shellSidebarHtml+'</aside><main class="content">'+window.shareUiHtml+'</main></div>';
-      return [...document.querySelectorAll('button')].filter(button=>['Aplicar qualidade','Trocar fonte','Encerrar live'].includes(button.textContent)).every(button=>{
-        const rect=button.getBoundingClientRect();return rect.width>0&&rect.left>=0&&rect.right<=innerWidth;
-      });
+      const fits=button=>{const rect=button.getBoundingClientRect();return rect.width>0&&rect.left>=0&&rect.right<=innerWidth;};
+      const liveButtons=[...document.querySelectorAll('button')].filter(button=>['Trocar fonte','Encerrar live'].includes(button.textContent));
+      const live=liveButtons.length===2&&liveButtons.every(fits);
+      const dialog=document.querySelector('.share-info-dialog');
+      dialog?.querySelector('.share-apply')?.removeAttribute('hidden');
+      dialog?.showModal();
+      const applyButton=[...document.querySelectorAll('button')].find(button=>button.textContent==='Aplicar qualidade');
+      const apply=!!applyButton&&fits(applyButton);
+      dialog?.close();
+      return {live,apply};
     })()`);
-    if(!liveControlsFit)throw Error('Controles de alteracao cortados na janela do app');
+    if(!shareControlsFit.live)throw Error('Controles da live cortados na janela do app');
+    if(!shareControlsFit.apply)throw Error('Aplicar qualidade cortado no diálogo de detalhes');
     const shareScreenshot=await send('Page.captureScreenshot',{format:'png'});
     await writeFile(path.join(output,'share-live-controls.png'),Buffer.from(shareScreenshot.data,'base64'));
     await verifyRenderedFonts('share');
@@ -332,7 +379,7 @@ try {
     await evaluate(`(() => {const style=document.createElement('style');style.id='share-screens-qa';style.textContent=${JSON.stringify(appCss)}+${JSON.stringify(pickerCss)};document.head.append(style);})()`);
     for(const [name,html] of [['tela-10-compartilhar-1440','pickerMarkedHtml'],['tela-11-ao-vivo-1440','shareLiveHtml']]) {
       await evaluate(`(() => {
-        document.body.innerHTML='<div class="shell directory-mode unified-shell"><main class="content directory-mode">'+window.directoryUiHtml+'</main></div>';
+        document.body.innerHTML='<div class="shell directory-mode unified-shell"><main class="content directory-mode">'+(${JSON.stringify(html)}==='shareLiveHtml'?window.liveDirectoryUiHtml:window.directoryUiHtml)+'</main></div>';
         if (${JSON.stringify(html)}==='shareLiveHtml') {document.querySelector('.server-content').hidden=true;const page=document.querySelector('.server-page');page.hidden=false;page.innerHTML=window.shareLiveHtml;const workspace=document.querySelector('.server-workspace');workspace.classList.add('members-collapsed');workspace.querySelector(':scope > .server-members')?.setAttribute('hidden','');}
         else document.body.insertAdjacentHTML('beforeend',window.pickerMarkedHtml);
       })()`);
@@ -377,7 +424,7 @@ try {
     }
     result.checks.push('Conta e seletor de fonte revisados em 1280 e 510 px, sem overflow horizontal');
     await send('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
-    for (const name of ["login", "alternateLogin", "recovery", "inviteLanding", "inviteManager", "tray", "liveControls", "appearance", "shortcuts", "updates"]) {
+    for (const name of ["login", "alternateLogin", "inviteLanding", "inviteManager", "tray", "liveControls", "appearance", "shortcuts", "updates"]) {
       await evaluate(`(() => {
         const html = window[${JSON.stringify(name + "UiHtml")}];
         const setting = ["appearance", "shortcuts", "updates"].includes(${JSON.stringify(name)});

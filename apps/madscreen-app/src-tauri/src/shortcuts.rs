@@ -59,6 +59,20 @@ pub async fn shortcut_platform(app: AppHandle) -> &'static str {
     "unavailable"
 }
 
+#[tauri::command]
+pub fn desktop_name() -> Option<String> {
+    let raw = std::env::var("XDG_CURRENT_DESKTOP").ok()?;
+    let first = raw.split(':').next()?.trim();
+    if first.is_empty() {
+        return None;
+    }
+    Some(if first == "KDE" {
+        "KDE Plasma".to_string()
+    } else {
+        first.to_string()
+    })
+}
+
 fn emit(app: &AppHandle, action: &str) {
     let _ = app.emit_to("main", "live-shortcut", action);
 }

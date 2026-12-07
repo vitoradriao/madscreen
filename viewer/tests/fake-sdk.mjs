@@ -36,6 +36,8 @@ export function track(kind, id = kind) {
   return { kind, receiver: {}, mediaStreamTrack: { kind, id }, setPlayoutDelay(value) { this.delay = value; }, async getRTCStatsReport() {
     // Um teste pode trocar os contadores por globalThis.qaVideoStats para simular imagem chegando.
     const video = globalThis.qaVideoStats?.() ?? { framesDecoded: 60, bytesReceived: 1000 };
-    return new Map([["video", { type: "inbound-rtp", kind: "video", ...video }]]);
+    const entries = [["video", { type: "inbound-rtp", kind: "video", ...video }]];
+    if (globalThis.qaCandidatePair) entries.push(["pair", globalThis.qaCandidatePair]);
+    return new Map(entries);
   } };
 }

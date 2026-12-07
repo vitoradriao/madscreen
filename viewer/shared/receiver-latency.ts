@@ -9,6 +9,25 @@ export interface ReceiverLatency {
   playoutDelayHint?: ReceiverPreference;
 }
 
+export const DEFAULT_ULTRA_BUFFER_MS = 250;
+export const MAX_LAB_BUFFER_MS = 400;
+
+export function resolveReceiverTargets(options: { ultra?: boolean; ultraTargetMs?: number; labVideoTargetMs?: number; labAudioTargetMs?: number } = {}): { ultra: boolean; videoMs: number; audioMs: number } {
+  const ultra = options.ultra === true;
+  for (const [value, max] of [[options.ultraTargetMs, MAX_LAB_BUFFER_MS], [options.labVideoTargetMs, ultra ? MAX_LAB_BUFFER_MS : 300], [options.labAudioTargetMs, ultra ? MAX_LAB_BUFFER_MS : 200]] as const) {
+    if (value !== undefined && (!Number.isInteger(value) || value < 0 || value > max)) throw new RangeError("Alvo de buffer invalido");
+  }
+  const base = options.ultraTargetMs ?? DEFAULT_ULTRA_BUFFER_MS;
+  return { ultra, videoMs: options.labVideoTargetMs ?? (ultra ? base : 0), audioMs: options.labAudioTargetMs ?? (ultra ? base : 40) };
+}
+
+export function formatReceiverPreference(pref: ReceiverPreference | null | undefined): string {
+  if (!pref) return "—";
+  const status = pref.status === "unsupported" ? "não suportado" : pref.status === "refused" ? "recusado"
+    : pref.reportedMs === null ? "leitura indisponível" : `aceito ${pref.reportedMs} ms`;
+  return `${pref.requestedMs} ms (${status})`;
+}
+
 /** Readback confirms only a preference. It does not measure the actual playout buffer. */
 function request(receiver: object | undefined, key: string, requestedMs: number, unitsPerMs: number): ReceiverPreference {
   const result: ReceiverPreference = { requestedMs, reportedMs: null, status: "unsupported" };

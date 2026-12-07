@@ -17,7 +17,7 @@ export function parseHistory(raw:string|null):AppPreference[] {
     for(const row of value.apps){
       if(!row||!hash(row.appId)||seen.has(row.appId)||typeof row.processName!=="string"
         || !/^[^\\/:\r\n]{1,128}\.exe$/i.test(row.processName)
-        || ![0,720,1080,1440,2160].includes(row.height)||![30,60].includes(row.fps)
+        || ![0,720,1080,1440].includes(row.height)||![30,60].includes(row.fps)
         || !["window","system","none","custom"].includes(row.audio))continue;
       seen.add(row.appId);
       // Não carregar campos adicionais de uma versão antiga/corrompida.

@@ -17,6 +17,8 @@ export interface Env {
   LIVEKIT_URL?: string;
   LIVEKIT_API_KEY?: string;
   LIVEKIT_API_SECRET?: string;
+  CF_REGION_LABEL?: string;
+  LIVEKIT_REGION_LABEL?: string;
   /** HMAC das sessões. Criado uma vez como secret_text; nunca exibido. */
   SESSION_SECRET: string;
   HUB: DurableObjectNamespace<HubDO>;

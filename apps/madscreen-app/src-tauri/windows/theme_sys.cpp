@@ -48,7 +48,7 @@ HFONT themedFont(HWND hwnd) {
     lf.lfWeight = weight;
     lf.lfCharSet = DEFAULT_CHARSET;
     lf.lfOutPrecision = OUT_TT_ONLY_PRECIS;
-    wcscpy_s(lf.lfFaceName, L"OpenAI Sans");
+    wcscpy_s(lf.lfFaceName, L"Segoe UI");
     lf.lfQuality = CLEARTYPE_QUALITY;
     HFONT handle = CreateFontIndirectW(&lf);
     if (handle) fonts.push_back({lf.lfHeight, lf.lfWeight, handle});
@@ -244,7 +244,7 @@ extern "C" __declspec(dllexport) void __cdecl Apply(HWND hwnd) {
     layoutFooter(hwnd);
 }
 
-extern "C" __declspec(dllexport) void __cdecl Initialize(HWND hwnd, const wchar_t* fontPath) {
+extern "C" __declspec(dllexport) void __cdecl Initialize(HWND hwnd) {
     rootWindow = hwnd;
     Gdiplus::GdiplusStartupInput input;
     Gdiplus::GdiplusStartup(&graphicsToken, &input, nullptr);
@@ -253,7 +253,6 @@ extern "C" __declspec(dllexport) void __cdecl Initialize(HWND hwnd, const wchar_
     highContrast = (contrast.dwFlags & HCF_HIGHCONTRASTON) != 0;
     if (highContrast) { bg = GetSysColor(COLOR_WINDOW); fg = GetSysColor(COLOR_WINDOWTEXT); }
     background = CreateSolidBrush(bg);
-    AddFontResourceExW(fontPath, FR_PRIVATE, nullptr);
     SetWindowSubclass(hwnd, controlProc, kSubclass, 0);
     if (auto font = themedFont(hwnd)) SendMessageW(hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     if (!highContrast) { BOOL dark = TRUE; DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark)); }
@@ -269,7 +268,7 @@ extern "C" __declspec(dllexport) void __cdecl Initialize(HWND hwnd, const wchar_
         ReleaseDC(hwnd, wordmarkDc);
         HFONT wordmarkFont = CreateFontW(-MulDiv(14, wordmarkDpi, 72), 0, 0, 0,
             FW_MEDIUM, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_ONLY_PRECIS,
-            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"OpenAI Sans");
+            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         if (wordmarkFont) {
             fonts.push_back({-MulDiv(14, wordmarkDpi, 72), FW_MEDIUM, wordmarkFont});
             SendMessageW(wordmark, WM_SETFONT, reinterpret_cast<WPARAM>(wordmarkFont), FALSE);

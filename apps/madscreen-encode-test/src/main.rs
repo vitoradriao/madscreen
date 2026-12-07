@@ -9,6 +9,8 @@ macro_rules! reportln {
     };
 }
 
+#[cfg(any(windows, test))]
+mod corpus;
 #[cfg(windows)]
 mod cpu_ffi;
 #[cfg(any(windows, test))]

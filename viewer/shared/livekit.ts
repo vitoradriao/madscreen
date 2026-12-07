@@ -1,7 +1,7 @@
 // Adaptador carregado apenas quando o Worker encaminha a sessão para LiveKit.
 import { ConnectionState, Room, RoomEvent, Track, VideoQuality, type RemoteParticipant, type RemoteTrack, type RemoteTrackPublication } from "livekit-client";
 
-import { copyReceiverLatency, requestReceiverLatency, type ReceiverLatency } from "./receiver-latency";
+import { copyReceiverLatency, requestReceiverLatency, resolveReceiverTargets, type ReceiverLatency } from "./receiver-latency";
 
 export interface LiveKitWatchConnection {
   url: string;
@@ -9,6 +9,8 @@ export interface LiveKitWatchConnection {
   room: string;
   identity: string;
   publisherIdentity: string;
+  ultra?: boolean;
+  ultraTargetMs?: number;
   /** Opt-in do laboratorio AV20; ausencia preserva 40 ms. */
   labAudioTargetMs?: number;
   /** Opt-in do laboratorio AV20; ausencia preserva 0 ms no video. */
@@ -35,12 +37,9 @@ export class LiveKitViewer {
   private readonly videoTargetMs: number;
 
   constructor(private readonly connection: LiveKitWatchConnection, private readonly audio: boolean, private readonly handlers: LiveKitWatchHandlers) {
-    const target = connection.labAudioTargetMs ?? 40;
-    if (!Number.isInteger(target) || target < 0 || target > 200) throw new RangeError("Alvo de audio AV20 invalido");
-    this.audioTargetMs = target;
-    const video = connection.labVideoTargetMs ?? 0;
-    if (!Number.isInteger(video) || video < 0 || video > 300) throw new RangeError("Alvo de video AV20 invalido");
-    this.videoTargetMs = video;
+    const targets = resolveReceiverTargets(connection);
+    this.audioTargetMs = targets.audioMs;
+    this.videoTargetMs = targets.videoMs;
   }
 
   get connected(): boolean { return !this.closed && this.room.state === ConnectionState.Connected; }

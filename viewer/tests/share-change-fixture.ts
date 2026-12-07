@@ -18,7 +18,7 @@ export async function checkShareChanges(check: (condition: unknown, name: string
       width: choice === 0 ? args.width : 0, height: choice === 0 ? args.height : choice, reduced: false, ultrawide: false, note: null,
     }));
     if (command === "start_share_cloudflare") { starts++; return; }
-    if (command === "stop_share") { stops++; return; }
+    if (command === "stop_share" || command === "request_end") { stops++; return; }
     if (command === "change_share") { changes.push(args); return new Promise<void>((resolve, fail) => { finish = resolve; reject = fail; }); }
     throw Error(`Comando inesperado: ${command}`);
   } };
@@ -33,15 +33,16 @@ export async function checkShareChanges(check: (condition: unknown, name: string
     view.root.querySelector<HTMLDetailsElement>(".share-quality")!.open = true;
     check(!radio("720p").disabled && !button("Trocar fonte").disabled, "Qualidade e troca de fonte ficam disponíveis durante a live");
     check(view.root.querySelector<HTMLElement>('.share-apply')!.hidden, "Live sem edição não oferece Aplicar qualidade desnecessariamente");
-    radio("720p").click(); button("30 FPS").click(); await flush();
+    radio("720p").click(); button("30").click(); await flush();
     check(!view.root.querySelector<HTMLElement>('.share-apply')!.hidden, "Alteração de qualidade revela a confirmação junto de Parar");
-    check(view.root.querySelector('.share-source')?.textContent?.includes("Janela original · 1920×1080") && view.root.textContent?.includes("Em transmissão: 1920×1080 · 60 FPS · Escolha pendente: 720p · 30 FPS"), "Resumo distingue qualidade em transmissão da escolha ainda não aplicada");
+    check(view.root.querySelector('.share-source')?.textContent?.includes("Janela original, 1920×1080") && view.root.textContent?.includes("Em transmissão: 1080p60, escolha pendente: 720p30"), "Resumo distingue qualidade em transmissão da escolha ainda não aplicada");
     (window as any).shareUiHtml = view.root.outerHTML;
     button("Aplicar qualidade").click(); button("Aplicar qualidade").click(); await flush();
     check(changes.length === 1 && changes[0].height === 720 && changes[0].fps === 30 && changes[0].source === null && starts === 0 && stops === 0, "Aplicar combina resolução/FPS uma vez e usa a sessão atual sem Parar manual");
     view.update(state({ phase: "stopping", changing: true }));
     view.update(state({ phase: "idle", changing: true })); await flush();
-    check(view.root.textContent?.includes("Aplicando alterações") && !button("Parar").disabled && radio("720p").disabled, "Troca mantém estado de aplicação entre processos e permite cancelar com Parar");
+    check(view.root.textContent?.includes("Aplicando alterações") && !button("Parar").disabled && radio("720p").disabled,
+      "Troca mantém estado de aplicação entre processos e permite cancelar com Parar");
     view.update(state({ session_id: 2, quality_height: 720, width: 1280, height: 720, fps_target: 30, fps: 30 })); finish?.(); await flush();
     check(radio("720p").getAttribute("aria-checked") === "true" && button("Aplicar qualidade").disabled, "Pipeline confirmado restaura controles com a qualidade aplicada");
     button("Trocar fonte").click(); await flush();
@@ -59,8 +60,41 @@ export async function checkShareChanges(check: (condition: unknown, name: string
     document.querySelector<HTMLButtonElement>('.pk-card')!.click(); await flush();
     document.querySelector<HTMLButtonElement>('.pk-go')!.click(); await flush();
     check(changes.length === 3 && changes[2].source.kind === "window_handle" && changes[2].source.hwnd === 789, "Trocar aplicativo envia a janela exata do seletor");
-    button("Encerrar live").click(); await new Promise(resolve => setTimeout(resolve, 5200)); view.update(state({ phase: "stopping" })); finish?.(); await flush();
-    check(stops === 1 && starts === 0 && changes.length === 3, "Encerrar durante alteração para após o aviso e não dispara uma nova transmissão pelo frontend");
+    finish?.(); await flush();
+    const warn = view.root.querySelector<HTMLElement>(".share-connection-warn")!;
+    view.update(state({ session_id: 3, quality_height: 1080, width: 1920, height: 1080, fps: 60, fps_target: 60, publishing: true, publishing_connected: true, bitrate_target_bps: 6000000, available_bitrate_bps: 8000000 }));
+    await flush();
+    check(warn.hidden, "Conexão saudável em 1080p mantém aviso oculto");
+    view.update(state({ session_id: 3, quality_height: 1080, width: 1920, height: 1080, fps: 60, fps_target: 60, publishing: true, publishing_connected: true, bitrate_target_bps: 6000000, available_bitrate_bps: null }));
+    await flush();
+    check(warn.hidden, "Sem estimativa de capacidade mantém aviso oculto");
+    view.update(state({ session_id: 3, quality_height: 1080, width: 1920, height: 1080, fps: 60, fps_target: 60, publishing: true, publishing_connected: false, bitrate_target_bps: 6000000, available_bitrate_bps: 2500000 }));
+    await flush();
+    check(warn.hidden, "Reconexão mantém aviso oculto");
+    view.update(state({ session_id: 3, quality_height: 1080, width: 1920, height: 1080, fps: 60, fps_target: 60, publishing: true, publishing_connected: true, bitrate_target_bps: 6000000, available_bitrate_bps: 2500000 }));
+    await flush();
+    const downscale = button("Baixar para 720p");
+    check(!warn.hidden && warn.textContent?.includes("Sua conexão piorou") && !downscale.disabled && !warn.contains(document.activeElement),
+      "Conexão abaixo do alvo em 1080p mostra aviso discreto sem roubar foco");
+    downscale.click();
+    downscale.click();
+    await flush();
+    check(changes.length === 4 && changes[3].height === 720 && changes[3].fps === 60 && changes[3].source === null && starts === 0 && stops === 0 && downscale.disabled,
+      "Baixar para 720p dispara um único change_share sem source, start ou stop e bloqueia cliques extras");
+    reject?.(new Error("Falha ao baixar qualidade"));
+    await flush();
+    check(view.root.textContent?.includes("Falha ao baixar qualidade") && !warn.hidden && !downscale.disabled && radio("1080p").getAttribute("aria-checked") === "true",
+      "Falha ao baixar para 720p restaura seleção e permite tentar novamente");
+    downscale.click();
+    await flush();
+    check(changes.length === 5 && changes[4].height === 720 && changes[4].source === null && starts === 0 && stops === 0,
+      "Nova tentativa após falha envia change_share para 720p");
+    view.update(state({ session_id: 3, quality_height: 720, width: 1280, height: 720, fps: 60, fps_target: 60, bitrate_target_bps: 3500000, available_bitrate_bps: 2500000, publishing: true, publishing_connected: true }));
+    finish?.();
+    await flush();
+    check(warn.hidden, "Confirmar 720p oculta o aviso de conexão");
+    button("Encerrar live").click(); await flush(); view.update(state({ phase: "stopping" })); finish?.(); await flush();
+    check(stops === 1 && starts === 0 && changes.length === 5, "Encerrar durante alteração para imediatamente e não dispara uma nova transmissão pelo frontend");
   } finally {
     finish?.(); view.dispose?.(); view.root.remove();
     (window as any).__TAURI_INTERNALS__ = originalInternals; client.session = originalSession;

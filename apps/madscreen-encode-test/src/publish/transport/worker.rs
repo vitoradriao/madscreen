@@ -44,12 +44,14 @@ struct ManagedLiveKit {
     closer: JoinHandle<()>,
     active: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
+    video_paused: watch::Sender<bool>,
 }
 
 impl ManagedLiveKit {
     fn connect(config: CfPublishConfig, worker: WorkerClient, runtime: Runtime) -> Result<Self> {
         let started = runtime.block_on(worker.start_livekit(&config))?;
         let (shutdown, stop) = watch::channel(());
+        let (video_paused, mut video_paused_rx) = watch::channel(false);
         let active = Arc::new(AtomicBool::new(true));
         let keyframe = Arc::new(AtomicBool::new(true));
         let events = runtime.spawn({
@@ -74,9 +76,15 @@ impl ManagedLiveKit {
                     tokio::select! {
                         biased;
                         _ = stop.changed() => break,
+                        changed = video_paused_rx.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                        }
                         _ = ticker.tick() => {}
                     }
-                    match worker.heartbeat(generation).await {
+                    let paused = *video_paused_rx.borrow_and_update();
+                    match worker.heartbeat_with_video_paused(generation, paused).await {
                         Ok(requested) => {
                             failures = 0;
                             if requested {
@@ -118,6 +126,7 @@ impl ManagedLiveKit {
             audio: config.audio,
             preferred_h264_profile: config.preferred_h264_profile,
             h264_level_idc: config.h264_level_idc,
+            av1: config.lab_av1,
         };
         // Fora de block_on: cada publicador LiveKit possui seu próprio runtime.
         let publisher = match LiveKitPublisher::connect(&publish) {
@@ -147,6 +156,7 @@ impl ManagedLiveKit {
             closer,
             active,
             keyframe,
+            video_paused,
         })
     }
 }
@@ -198,6 +208,16 @@ impl Publisher for ManagedLiveKit {
     }
     fn spawn_stats_logger(&self, interval: Duration) {
         self.publisher.spawn_stats_logger(interval);
+    }
+    fn set_video_paused(&self, paused: bool) {
+        self.video_paused.send_if_modified(|current| {
+            if *current == paused {
+                false
+            } else {
+                *current = paused;
+                true
+            }
+        });
     }
     fn close(self: Box<Self>) {
         let Self {

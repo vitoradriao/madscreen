@@ -10,6 +10,21 @@ use tokio_tungstenite::{
 
 use crate::{CfPublishConfig, Error, Result};
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShareStart<'a> {
+    providers: [&'static str; 2],
+    expected_provider: &'static str,
+    channel_id: &'a Option<String>,
+    direct_session_id: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_mid: Option<&'static str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    ultra: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    av1: bool,
+}
+
 #[derive(Clone)]
 pub struct Worker {
     client: Client,
@@ -97,37 +112,51 @@ impl Worker {
     }
 
     pub async fn start_livekit(&self, config: &CfPublishConfig) -> Result<LiveKitStart> {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Start<'a> {
-            providers: [&'static str; 2],
-            expected_provider: &'static str,
-            channel_id: &'a Option<String>,
-            direct_session_id: &'a Option<String>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            audio_mid: Option<&'static str>,
-        }
         self.request(
             Method::POST,
             "/api/share/start",
-            &Start {
+            &ShareStart {
                 providers: ["cloudflare", "livekit"],
                 expected_provider: "livekit",
                 channel_id: &config.channel_id,
                 direct_session_id: &config.direct_session_id,
                 audio_mid: config.audio.then_some("audio"),
+                ultra: config.ultra,
+                av1: config.lab_av1,
             },
         )
         .await
     }
 
     pub async fn heartbeat(&self, generation: u64) -> Result<bool> {
+        self.send_heartbeat(generation, &Generation { generation })
+            .await
+    }
+
+    pub async fn heartbeat_with_video_paused(
+        &self,
+        generation: u64,
+        video_paused: bool,
+    ) -> Result<bool> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PrivacyHeartbeat {
+            generation: u64,
+            video_paused: bool,
+        }
+        self.send_heartbeat(
+            generation,
+            &PrivacyHeartbeat {
+                generation,
+                video_paused,
+            },
+        )
+        .await
+    }
+
+    async fn send_heartbeat(&self, generation: u64, body: &impl Serialize) -> Result<bool> {
         let beat: Heartbeat = self
-            .request(
-                Method::POST,
-                "/api/share/heartbeat",
-                &Generation { generation },
-            )
+            .request(Method::POST, "/api/share/heartbeat", body)
             .await?;
         if !beat.ok || beat.generation != generation {
             return Err(Error::StaleGeneration);
@@ -470,6 +499,77 @@ mod tests {
         server
             .join()
             .map_err(|_| anyhow::anyhow!("mock server panicked"))??;
+        Ok(())
+    }
+
+    #[test]
+    fn heartbeat_with_video_paused_sends_camel_case_boolean_and_checks_generation() -> Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        for (paused, keyframe) in [(true, true), (false, false)] {
+            let (config, server) = endpoint(
+                200,
+                &format!(r#"{{"ok":true,"generation":9,"keyframe":{keyframe}}}"#),
+            )?;
+            let got = runtime.block_on(async {
+                Worker::new(&config)?
+                    .heartbeat_with_video_paused(9, paused)
+                    .await
+            })?;
+            assert_eq!(got, keyframe);
+            let request = server
+                .join()
+                .map_err(|_| anyhow::anyhow!("mock server panicked"))??;
+            assert!(request.starts_with("POST /api/share/heartbeat "));
+            let (_, body) = request
+                .split_once("\r\n\r\n")
+                .context("mock request body")?;
+            let body: serde_json::Value = serde_json::from_str(body)?;
+            assert_eq!(body["generation"], 9);
+            assert_eq!(body["videoPaused"], serde_json::json!(paused));
+        }
+
+        let (config, server) = endpoint(200, r#"{"ok":true,"generation":10,"keyframe":true}"#)?;
+        let stale = runtime.block_on(async {
+            Worker::new(&config)?
+                .heartbeat_with_video_paused(9, true)
+                .await
+        });
+        assert!(matches!(stale, Err(Error::StaleGeneration)));
+        server
+            .join()
+            .map_err(|_| anyhow::anyhow!("mock server panicked"))??;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod ultra_serialization_tests {
+    use super::ShareStart;
+
+    #[test]
+    fn ultra_only_serializes_when_active() -> Result<(), serde_json::Error> {
+        for (ultra, av1) in [(false, false), (true, false), (false, true), (true, true)] {
+            let body = ShareStart {
+                providers: ["cloudflare", "livekit"],
+                expected_provider: "livekit",
+                channel_id: &None,
+                direct_session_id: &None,
+                audio_mid: None,
+                ultra,
+                av1,
+            };
+            let json = serde_json::to_value(body)?;
+            assert_eq!(
+                json.get("ultra"),
+                ultra.then_some(&serde_json::Value::Bool(true))
+            );
+            assert_eq!(
+                json.get("av1"),
+                av1.then_some(&serde_json::Value::Bool(true))
+            );
+        }
         Ok(())
     }
 }

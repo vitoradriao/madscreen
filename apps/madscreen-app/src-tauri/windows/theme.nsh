@@ -1,4 +1,4 @@
-﻿; Font is private to the setup process; nothing is installed into Windows Fonts.
+﻿; The installer uses the Windows system font.
 !define MUI_BGCOLOR "000000"
 !define MUI_TEXTCOLOR "FAFAFA"
 !define MUI_INSTFILESPAGE_COLORS "FAFAFA 141414"
@@ -6,7 +6,6 @@
 !define MUI_DIRECTORYPAGE_TEXTCOLOR "FAFAFA"
 !define MUI_CUSTOMFUNCTION_GUIINIT MadscreenThemeInit
 !define MUI_CUSTOMFUNCTION_UNGUIINIT un.MadscreenThemeInit
-; Bootstrap with an outline font before the private font is loaded.
 SetFont "Segoe UI" 10
 InstallColors FAFAFA 141414
 
@@ -15,8 +14,7 @@ Function ${prefix}MadscreenThemeInit
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File /oname=madscreen-theme.dll "${__FILEDIR__}\branding\madscreen-theme.dll"
-  File /oname=OpenAISans-Regular.ttf "${__FILEDIR__}\fonts\OpenAISans-Regular.ttf"
-  System::Call '"$PLUGINSDIR\madscreen-theme.dll"::Initialize(p $HWNDPARENT, w "$PLUGINSDIR\OpenAISans-Regular.ttf") ?c'
+  System::Call '"$PLUGINSDIR\madscreen-theme.dll"::Initialize(p $HWNDPARENT) ?c'
 FunctionEnd
 Function ${prefix}MadscreenThemeApply
   System::Call '"$PLUGINSDIR\madscreen-theme.dll"::Apply(p $HWNDPARENT) ?c'

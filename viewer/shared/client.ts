@@ -1,4 +1,4 @@
-import { copyReceiverLatency, requestReceiverLatency, type ReceiverLatency } from "./receiver-latency";
+import { copyReceiverLatency, requestReceiverLatency, resolveReceiverTargets, MAX_LAB_BUFFER_MS, type ReceiverLatency } from "./receiver-latency";
 import type { LiveKitViewer, LiveKitWatchConnection } from "./livekit";
 // Cliente do madscreen-signal compartilhado pelo app Tauri e pelo viewer web. Sem dependência de DOM
 // além de fetch, WebSocket, WebRTC e localStorage.
@@ -14,10 +14,13 @@ export interface LiveInfo {
   viewers: number;
   title: string | null;
   destination?: StreamDestination;
+  preview?: string | null;
+  audioSource?: "game" | "system" | null;
+  quality?: string | null;
 }
 export type StreamDestination = { kind: "channel"; channelId: string } | { kind: "direct"; sessionId: string };
-export interface InvitePreview { kind: "personal" | "server"; inviter: UserView; expiresAt: number; maxUses: number; uses: number; server?: { id: string; name: string }; channel?: { id: string; name: string } }
-export interface InviteView { code: string; kind: string; expires: number; max_uses: number; uses: number; revoked: number }
+export interface InvitePreview { kind: "personal" | "server"; inviter: UserView; expiresAt: number; maxUses: number; uses: number; server?: { id: string; name: string; memberCount?: number; liveCount?: number }; channel?: { id: string; name: string } }
+export interface InviteView { code: string; kind: string; expires: number; max_uses: number; uses: number; revoked: number; creator?: Pick<UserView, "id" | "displayName" | "avatar"> | null }
 export interface FriendView extends UserView {
   online: boolean;
   live: LiveInfo | null;
@@ -39,7 +42,7 @@ export interface ServerChannel { id: string; name: string; live: FriendView[] }
 export interface ServerView {
   id: string; name: string; ownerId: string; role: MemberRole;
   channels: ServerChannel[];
-  members: (UserView & { role: MemberRole; online: boolean })[];
+  members: (UserView & { role: MemberRole; online: boolean; watching?: string | null })[];
 }
 
 /** Aceita código, link HTTPS do Worker ou o protocolo registrado pelo instalador. */
@@ -179,19 +182,19 @@ export class MadClient {
   // ---- entrada ----
   providers = () => this.request<Providers>("GET", "/auth/providers", undefined, false);
 
-  private async adopt(result: Session & { recoveryKey?: string }, signal?: AbortSignal): Promise<Session & { recoveryKey?: string }> {
+  private async adopt(result: Session, signal?: AbortSignal): Promise<Session> {
     signal?.throwIfAborted();
     this.setSession({ token: result.token, exp: result.exp, user: result.user });
     return result;
   }
 
-  async register(username: string, code: string, displayName?: string, signal?: AbortSignal) {
+  async register(username: string, password: string, code: string, displayName?: string, signal?: AbortSignal) {
     code = rememberInvite(code, this.base) ?? "";
-    return this.adopt(await this.request<Session & { recoveryKey: string }>("POST", "/auth/register", { username, code, acceptInvite: true, ...(displayName ? { displayName } : {}) }, false, signal), signal);
+    return this.adopt(await this.request<Session>("POST", "/auth/register", { username, password, code, acceptInvite: true, ...(displayName ? { displayName } : {}) }, false, signal), signal);
   }
 
-  async login(username: string, recoveryKey: string, signal?: AbortSignal) {
-    return this.adopt(await this.request<Session>("POST", "/auth/login", { username, recoveryKey }, false, signal), signal);
+  async login(username: string, password: string, signal?: AbortSignal) {
+    return this.adopt(await this.request<Session>("POST", "/auth/login", { username, password }, false, signal), signal);
   }
 
   /** Prepara o login pelo navegador. O verificador fica só com quem chamou (PKCE). */
@@ -232,25 +235,34 @@ export class MadClient {
     if (result.token && result.exp && this.session === session && session) this.setSession({ token: result.token, exp: result.exp, user: result.user });
     return result.user;
   }
-  /** `null` quando o servidor ainda não informa o tipo de acesso da conta. */
-  async hasRecoveryKey(): Promise<boolean | null> {
-    const result = await this.request<{ account?: { recoveryKey?: boolean } }>("GET", "/api/me");
-    return typeof result.account?.recoveryKey === "boolean" ? result.account.recoveryKey : null;
+  /** `null` nos campos quando o servidor ainda não informa o tipo de acesso da conta. */
+  async account(): Promise<{ password: boolean | null; provider: string | null }> {
+    const result = await this.request<{ account?: { password?: boolean; provider?: string | null } }>("GET", "/api/me");
+    return {
+      password: typeof result.account?.password === "boolean" ? result.account.password : null,
+      provider: typeof result.account?.provider === "string" ? result.account.provider : null,
+    };
   }
-  rotateRecoveryKey = async () => {
-    const result = await this.request<{ recoveryKey: string; token?: string; exp?: number; user: UserView }>("POST", "/api/me/recovery-key", {});
-    // Worker antigo não devolve token; nesse caso a sessão atual segue valendo.
+  changePassword = async (current: string, password: string) => {
+    const result = await this.request<{ token?: string; exp?: number; user: UserView }>("POST", "/api/me/password", { current, password });
     if (result.token && result.exp) this.setSession({ token: result.token, exp: result.exp, user: result.user });
-    return { recoveryKey: result.recoveryKey };
   };
   friends = () => this.request<Snapshot>("GET", "/api/friends");
   requestFriend = (username: string) => this.request<Snapshot>("POST", "/api/friends/request", { username });
   acceptFriend = (id: string) => this.request<Snapshot>("POST", "/api/friends/accept", { id });
   declineFriend = (id: string) => this.request<Snapshot>("POST", "/api/friends/decline", { id });
   removeFriend = (id: string) => this.request<Snapshot>("DELETE", `/api/friends/${encodeURIComponent(id)}`);
-  createInvite = (serverId?: string, channelId?: string) => this.request<{ code: string; link: string; expiresAt: number; maxUses: number; destination?: InviteDestination }>("POST", "/api/invites", { kind: serverId ? "server" : "personal", serverId, channelId });
+  createInvite = (serverId?: string, channelId?: string, options?: { expiresInDays?: number; maxUses?: number }) =>
+    this.request<{ code: string; link: string; expiresAt: number; maxUses: number; destination?: InviteDestination }>("POST", "/api/invites", {
+      kind: serverId ? "server" : "personal",
+      serverId,
+      channelId,
+      ...(options?.expiresInDays === undefined ? {} : { expiresInDays: options.expiresInDays }),
+      ...(options?.maxUses === undefined ? {} : { maxUses: options.maxUses }),
+    });
   listInvites = (serverId?: string) => this.request<InviteView[]>("GET", serverId ? `/api/servers/${encodeURIComponent(serverId)}/invites` : "/api/invites");
-  revokeInvite = (code: string) => this.request("DELETE", `/api/invites/${encodeURIComponent(code)}`);
+  revokeInvite = (code: string) => this.request<{ ok: true; undoToken?: string }>("DELETE", `/api/invites/${encodeURIComponent(code)}`);
+  restoreInvite = (code: string, undoToken: string) => this.request<{ ok: true }>("POST", `/api/invites/${encodeURIComponent(code)}/restore`, { undoToken });
   startDirect = (peerId: string) => this.request<{ sessionId: string }>("POST", "/api/direct", { peerId });
   endDirect = (sessionId: string) => this.request("DELETE", `/api/direct/${encodeURIComponent(sessionId)}`);
   declineDirect = (sessionId: string) => this.request("POST", `/api/direct/${encodeURIComponent(sessionId)}/decline`, {});
@@ -341,7 +353,7 @@ export class MadClient {
 
 // ---- assistir ----------------------------------------------------------------------------------
 
-export type WatchState = "connecting" | "waiting" | "playing" | "ended" | "error" | "stopped";
+export type WatchState = "connecting" | "waiting" | "playing" | "ended" | "error" | "stopped" | "unsupported-codec";
 export interface WatchStats {
   width: number;
   height: number;
@@ -500,6 +512,7 @@ export interface WatchHandlers {
   onStats?(stats: WatchStats): void;
   /** A transmissão traz (ou deixou de trazer) a faixa de áudio. */
   onAudio?(present: boolean): void;
+  onVideoPaused?(paused: boolean): void;
   onAutoplayBlocked?(): void;
 }
 
@@ -522,9 +535,11 @@ function wait(ms: number, signal?: AbortSignal): Promise<void> {
 
 /**
  * Assiste à transmissão de um amigo: WebSocket do StreamDO avisa quando entra/sai do ar, o SFU oferece
- * a faixa e o navegador só responde. Solicita jitterBufferTarget 0 e playoutDelayHint 0 no vídeo.
+ * a faixa e o navegador só responde. O alvo de buffer depende do modo da transmissão.
  */
 export class WatchSession {
+  private sessionUltra = false;
+  private sessionAv1 = false;
   private pc: RTCPeerConnection | null = null;
   private livekit: LiveKitViewer | null = null;
   private videoLatency: ReceiverLatency | null = null;
@@ -533,6 +548,7 @@ export class WatchSession {
   private viewerId: string | null = null;
   private generation: number | null = null;
   private live = false;
+  private videoPaused = false;
   private stopped = false;
   private subscribing = false;
   private subscribeAgain = false;
@@ -643,6 +659,8 @@ export class WatchSession {
   /** Últimas 60 amostras locais, sem tokens, SDP, IPs, nomes ou conteúdo de mídia. */
   getDiagnostics() {
     return {
+      ultra: this.sessionUltra,
+      av1: this.sessionAv1,
       receiverPreferences: this.livekit?.getLatencyPreferences() ?? { video: copyReceiverLatency(this.videoLatency), audio: copyReceiverLatency(this.audioLatency) },
       schema: 1, capturedAt: new Date().toISOString(),
       samples: this.diagnosticSamples.map(sample => ({ ...sample })),
@@ -669,7 +687,14 @@ export class WatchSession {
     clearTimeout(this.wsRetryTimer);
     this.ws?.close();
     void this.teardown(true);
+    this.setVideoPaused(false);
     this.handlers.onState("stopped");
+  }
+
+  private setVideoPaused(paused: boolean): void {
+    if (this.videoPaused === paused) return;
+    this.videoPaused = paused;
+    this.handlers.onVideoPaused?.(paused);
   }
 
   private openSocket(): void {
@@ -685,12 +710,13 @@ export class WatchSession {
     ws.onmessage = (event: MessageEvent) => {
       if (this.stopped || this.ws !== ws) return;
       if (typeof event.data !== "string" || event.data === "pong") return;
-      let message: { type?: string; live?: boolean; generation?: number };
+      let message: { type?: string; live?: boolean; generation?: number; videoPaused?: unknown } | null;
       try {
         message = JSON.parse(event.data) as typeof message;
       } catch {
         return;
       }
+      if (!message) return;
       const generation = typeof message.generation === "number" ? message.generation : this.generation;
       if (message.type === "hello" || message.type === "live") {
         const changed = generation !== this.generation;
@@ -698,19 +724,26 @@ export class WatchSession {
         this.live = message.type === "live" || message.live === true;
         this.generation = generation;
         if (this.live) {
+          if (typeof message.videoPaused === "boolean") this.setVideoPaused(message.videoPaused);
+          else if (message.type === "hello" || changed) this.setVideoPaused(false);
           if (changed || !wasLive || (!this.pc && !this.livekit && !this.subscribing)
             || this.pc?.connectionState === "failed" || this.pc?.connectionState === "closed") void this.subscribe();
         } else {
           this.subscribeAgain = false;
           void this.teardown(true);
+          this.setVideoPaused(false);
           this.handlers.onState("waiting");
         }
+      } else if (message.type === "video-privacy") {
+        if (this.live && typeof message.generation === "number" && message.generation === this.generation
+          && typeof message.videoPaused === "boolean") this.setVideoPaused(message.videoPaused);
       } else if (message.type === "ended") {
         this.live = false;
         this.subscribeAgain = false;
         this.generation = generation;
-        void this.teardown(true);
+        this.setVideoPaused(false);
         this.handlers.onState("ended");
+        void this.teardown(true);
       }
     };
     ws.onclose = () => {
@@ -747,6 +780,8 @@ export class WatchSession {
     this.pc = null;
     this.videoLatency = null;
     this.audioLatency = null;
+    this.sessionUltra = false;
+    this.sessionAv1 = false;
     this.viewerId = null;
     this.previous = null;
     this.inboundId = null;
@@ -902,17 +937,37 @@ export class WatchSession {
       if (this.stopped || !this.live || this.mediaAbort !== controller) throw new ApiFailure(0, "cancelado", "Conexão substituída.");
     };
     const started = await this.client.request<{
-      viewerId: string; generation: number; audio?: boolean;
+      viewerId: string; generation: number; audio?: boolean; ultra?: boolean; av1?: boolean;
     } & ({ provider?: "cloudflare"; offer: string } | { provider: "livekit"; livekit: LiveKitWatchConnection })>(
       "POST", "/api/watch/start", { owner: this.owner, audio: this.audioEnabled, preferredRid: this.options.preferredRid ?? "h", providers: ["cloudflare", "livekit"], ...(this.options.destination ? { destination: this.options.destination } : {}) }, true, signal);
     if (signal.aborted || this.mediaAbort !== controller) void this.leaveViewer(started.viewerId);
     active();
     this.viewerId = started.viewerId;
     this.generation = started.generation;
+    this.sessionUltra = started.ultra === true;
+    this.sessionAv1 = started.av1 === true;
+    if (this.sessionAv1 && !canDecodeAv1()) {
+      this.setAudioPresent(started.audio === true);
+      void this.leaveViewer(started.viewerId);
+      this.viewerId = null;
+      this.handlers.onState("unsupported-codec", "Seu navegador não reproduz AV1");
+      return;
+    }
+    let ultraTargetMs: number | undefined;
+    if (this.sessionUltra) {
+      try {
+        const stored = localStorage.getItem("ms.ultraBufferMs");
+        if (stored !== null && /^\d+$/.test(stored)) {
+          const value = Number(stored);
+          if (Number.isInteger(value) && value <= MAX_LAB_BUFFER_MS) ultraTargetMs = value;
+        }
+      } catch { /* Sem armazenamento, usa o alvo padrão. */ }
+    }
+    const targets = resolveReceiverTargets({ ultra: this.sessionUltra, ultraTargetMs });
     if (started.provider === "livekit") {
       const { LiveKitViewer } = await import("./livekit");
       active();
-      const viewer = new LiveKitViewer(started.livekit, this.audioEnabled && started.audio === true, {
+      const viewer = new LiveKitViewer({ ...started.livekit, ultra: this.sessionUltra, ultraTargetMs }, this.audioEnabled && started.audio === true, {
         onTrack: (track) => {
           if (signal.aborted || this.livekit !== viewer) return;
           this.stream ??= new MediaStream();
@@ -963,14 +1018,13 @@ export class WatchSession {
       this.stream.addTrack(event.track);
       if (this.video.srcObject !== this.stream) this.video.srcObject = this.stream;
       if (event.track.kind === "audio") {
-        // Pouco buffer para o som acompanhar a imagem, mas o bastante para não picotar com jitter.
-        this.audioLatency = requestReceiverLatency(receiver, 40);
+        this.audioLatency = requestReceiverLatency(receiver, targets.audioMs, targets.ultra ? targets.audioMs : undefined);
         this.setAudioPresent(true);
         return;
       }
       this.waitingForFrameAt ??= performance.now();
-      // Preferência de atraso adicional zero; o buffer efetivo depende do receiver.
-      this.videoLatency = requestReceiverLatency(receiver, 0, 0);
+      // O buffer efetivo depende do receiver.
+      this.videoLatency = requestReceiverLatency(receiver, targets.videoMs, targets.videoMs);
       this.observeFirstFrame(signal);
     };
     pc.onconnectionstatechange = () => {
@@ -1254,4 +1308,10 @@ export function connectStreamEvents(client: MadClient, owner: string, onEvent: (
   };
   open();
   return { close: () => { closed = true; clearTimeout(timer); clearInterval(ping); socket?.close(); } };
+}
+
+/** O navegador decodifica AV1? (Safari antigo não.) */
+export function canDecodeAv1(): boolean {
+  const caps = typeof RTCRtpReceiver !== "undefined" ? RTCRtpReceiver.getCapabilities?.("video") : null;
+  return !!caps?.codecs.some(c => /^video\/av1$/i.test(c.mimeType));
 }

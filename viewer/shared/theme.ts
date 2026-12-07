@@ -52,7 +52,7 @@ function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme;
   applyAppearance(getAppearance());
   const mediaTheme = videoTheme();
-  for (const surface of document.querySelectorAll<HTMLElement>('.stage, .tile:not(.channel-live-card)')) surface.dataset.theme = mediaTheme;
+  for (const surface of document.querySelectorAll<HTMLElement>('.stage, .tile:not(.channel-live-card), .watch-diagnostics, .watch-mix, .watch-split-pill, .watch-compact .watch-panel')) surface.dataset.theme = mediaTheme;
 }
 
 export function setTheme(theme: Theme): void {

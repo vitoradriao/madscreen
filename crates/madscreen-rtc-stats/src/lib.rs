@@ -90,6 +90,29 @@ fn finite(value: f64) -> Option<f64> {
 pub fn snapshot(stats: &[RtcStats]) -> Option<SenderStats> {
     let track = video(stats)?;
     let (pair, selection) = pair(stats, track);
+    let mut remote = stats.iter().filter_map(|stat| match stat {
+        RtcStats::RemoteInboundRtp(value)
+            if (!track.outbound.remote_id.is_empty()
+                && value.rtc.id == track.outbound.remote_id)
+                || (!value.remote_inbound.local_id.is_empty()
+                    && value.remote_inbound.local_id == track.rtc.id) =>
+        {
+            Some(value)
+        }
+        _ => None,
+    });
+    let loss_fraction = remote.next().and_then(|value| {
+        if remote.next().is_some() {
+            return None;
+        }
+        // O SDK transforma campos ausentes em zero; procure evidência de um relatório real.
+        if value.remote_inbound.round_trip_time_measurements == 0
+            && value.received.packets_received.is_none()
+        {
+            return None;
+        }
+        finite(value.remote_inbound.fraction_lost).filter(|v| *v <= 1.)
+    });
     Some(SenderStats {
         segment: 0,
         sample_sequence: 0,
@@ -111,6 +134,7 @@ pub fn snapshot(stats: &[RtcStats]) -> Option<SenderStats> {
             finite(p.candidate_pair.current_round_trip_time * 1000.)
                 .filter(|v| *v > 0. || p.candidate_pair.responses_received > 0)
         }),
+        loss_fraction,
         ice_selection: selection,
         limitation: match track.outbound.quality_limitation_reason {
             libwebrtc::stats::QualityLimitationReason::None => QualityLimitation::None,
@@ -221,6 +245,79 @@ mod tests {
             },
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn loss_requires_one_matching_remote_report() -> Result<(), Box<dyn std::error::Error>> {
+        let remote = RtcStats::RemoteInboundRtp(libwebrtc::stats::RemoteInboundRtpStats {
+            remote_inbound: dictionaries::RemoteInboundRtpStreamStats {
+                local_id: "video".into(),
+                fraction_lost: 0.05,
+                round_trip_time_measurements: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert_eq!(
+            snapshot(&[track(), remote.clone()])
+                .ok_or("video")?
+                .loss_fraction,
+            Some(0.05)
+        );
+        assert_eq!(
+            snapshot(&[track(), remote.clone(), remote])
+                .ok_or("video")?
+                .loss_fraction,
+            None
+        );
+        assert_eq!(snapshot(&[track()]).ok_or("video")?.loss_fraction, None);
+        Ok(())
+    }
+
+    #[test]
+    fn loss_zero_requires_evidence_of_remote_report() -> Result<(), Box<dyn std::error::Error>> {
+        let mut remote = libwebrtc::stats::RemoteInboundRtpStats {
+            remote_inbound: dictionaries::RemoteInboundRtpStreamStats {
+                local_id: "video".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            snapshot(&[track(), RtcStats::RemoteInboundRtp(remote.clone())])
+                .ok_or("video")?
+                .loss_fraction,
+            None
+        );
+        remote.remote_inbound.round_trip_time_measurements = 1;
+        assert_eq!(
+            snapshot(&[track(), RtcStats::RemoteInboundRtp(remote.clone())])
+                .ok_or("video")?
+                .loss_fraction,
+            Some(0.)
+        );
+        remote.remote_inbound.round_trip_time_measurements = 0;
+        remote.received.packets_received = Some(0);
+        assert_eq!(
+            snapshot(&[track(), RtcStats::RemoteInboundRtp(remote)])
+                .ok_or("video")?
+                .loss_fraction,
+            Some(0.)
+        );
+        let absent: RtcStats =
+            serde_json::from_str(r#"{"type":"remote-inbound-rtp","localId":"video"}"#)?;
+        let present: RtcStats = serde_json::from_str(
+            r#"{"type":"remote-inbound-rtp","localId":"video","packetsReceived":0}"#,
+        )?;
+        assert_eq!(
+            snapshot(&[track(), absent]).ok_or("video")?.loss_fraction,
+            None
+        );
+        assert_eq!(
+            snapshot(&[track(), present]).ok_or("video")?.loss_fraction,
+            Some(0.)
+        );
+        Ok(())
     }
     fn candidate(id: &str, rtt: f64) -> RtcStats {
         RtcStats::CandidatePair(CandidatePairStats {

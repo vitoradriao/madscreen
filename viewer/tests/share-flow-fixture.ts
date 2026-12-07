@@ -1,7 +1,8 @@
-import { createShareView } from "../../apps/madscreen-app/src/views/share";
+import { createShareView, ultraBitrateBps } from "../../apps/madscreen-app/src/views/share";
 import type { TrayViewers } from "../../apps/madscreen-app/src/api";
 import type { StreamEvent } from "../shared/client";
 import { client } from "../../apps/madscreen-app/src/session";
+import { createServers } from "../shared/servers-ui";
 
 export async function checkShareFlow(check: (condition: unknown, name: string) => void, flush: () => Promise<void>,
   streamEvent: (event: StreamEvent) => void) {
@@ -13,23 +14,28 @@ export async function checkShareFlow(check: (condition: unknown, name: string) =
   const starts: any[] = [];
   const privacy: any[] = [];
   let stops = 0;
+  const endingCommands: string[] = [];
+  let backs = 0, minimizations = 0, watched = "";
   const destination = { serverId: "server", serverName: "Teste", channelId: "channel", channelName: "Geral" };
-  (window as any).__TAURI_INTERNALS__ = { invoke: async (command: string, args: any) => {
+  (window as any).__TAURI_INTERNALS__ = { metadata: { currentWindow: { label: "main" } }, invoke: async (command: string, args: any) => {
     if (command === "get_settings") return { quality_height: 1080, quality_fps: 60 };
     if (command === "list_sources" || command === "list_monitors") return {
       windows: [{ hwnd: 456, title: "Fonte do fluxo", process: "fixture.exe", width: 1920, height: 1080, icon_png_base64: null, thumbnail_png_base64: null }],
       monitors: [{ index: 0, name: "Tela de teste", width: 1920, height: 1080, primary: true, thumbnail_png_base64: null }], encoder: null,
     };
     if (command === "list_audio_apps") return [{ pid: 12, display_name: "Som do teste", process_name: "fixture.exe", active: true, peak: 1 }];
+    if (command === "estimate_bitrate") return args.height <= 720 ? 6_200_000 : 14_000_000;
     if (command === "output_options") return [720, 1080, 1440, 2160, 0].map(choice => ({ choice, label: choice === 0 ? "Nativa" : `${choice}p`, available: choice === 0 || choice <= args.height, width: choice === 0 ? args.width : Math.round(choice * 16 / 9), height: choice === 0 ? args.height : choice, reduced: false, ultrawide: false, note: null }));
     if (command === "start_share_cloudflare") { starts.push(args); return; }
     if (command === "set_share_privacy") { privacy.push(args); return; }
+    if (["request_end", "cancel_end", "retry_end"].includes(command)) { endingCommands.push(command); return; }
     if (command === "stop_share") { stops++; return; }
+    if (command === "plugin:window|minimize") { minimizations++; return; }
     if (command === "get_publisher_diagnostics") return { schema: 1, app_version: "fixture", samples: [{ at_ms: 100, fixture: true }] };
     throw Error(`Comando inesperado: ${command}`);
   } };
   const trayViewers: (TrayViewers | null)[] = [];
-  const view = createShareView({ onViewers: summary => { trayViewers.push(summary); } }); document.body.append(view.root);
+  const view = createShareView({ onBack: () => { backs++; }, onWatch: person => { watched = person.username; }, onViewers: summary => { trayViewers.push(summary); } }); document.body.append(view.root);
   const button = (text: string) => [...view.root.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === text)!;
   try {
     view.updateDirectory({ servers: [{ id: "server", name: "Teste", channels: [{ id: "channel", name: "Geral" }] }] } as any);
@@ -46,8 +52,8 @@ export async function checkShareFlow(check: (condition: unknown, name: string) =
     check(['Janelas', 'Telas inteiras'].every(name => [...document.querySelectorAll('.pk-group-title')].some(title => title.textContent?.startsWith(name)))
       && !!document.querySelector('.pk-side [aria-label="Resolução"]') && !!document.querySelector('.pk-side select[aria-label="Canal da transmissão"]'),
       "Painel agrupa janelas e telas inteiras e traz qualidade, quadros e canal à direita");
-    check(document.querySelectorAll('.pk-side .share-test .share-value.mono').length === 3 && document.querySelector<HTMLButtonElement>('.share-test button')!.disabled
-      && !!document.querySelector<HTMLButtonElement>('.share-test button')!.title, "Teste de conexão mostra três números em mono e Testar de novo inativo com o motivo");
+    check(document.querySelectorAll('.pk-side .share-test .share-value').length === 3 && !document.querySelector<HTMLButtonElement>('.share-test button')!.disabled,
+      "Teste de conexão mostra três números e permite repetir a medição");
     document.querySelector<HTMLButtonElement>('.pk-close')!.click();await flush();
     check(starts.length === 0 && !document.querySelector('.pk-overlay') && button("Compartilhar tela").disabled
       && !!view.root.querySelector('.share-step select[aria-label="Canal da transmissão"]'), "Cancelar o painel não transmite e devolve o canal à página");
@@ -60,7 +66,7 @@ export async function checkShareFlow(check: (condition: unknown, name: string) =
     const system = [...document.querySelectorAll<HTMLLabelElement>('.pk-check')].find(item => item.textContent?.includes("Som do PC todo"))!.querySelector('input')!;
     system.focus();system.checked = true; system.dispatchEvent(new Event('change'));await flush();
     check(document.activeElement === document.querySelector('.pk-audio input'), "Alterar Som do PC todo mantém o foco no controle e dentro do seletor");
-    check(document.querySelector('.pk-foot')?.textContent?.includes("Nada é transmitido antes de Ir ao vivo"), "Painel explica que nada vai ao ar antes de Ir ao vivo");
+    check(document.querySelector('.pk-foot')?.textContent?.includes("Nada aparece por cima do seu jogo"), "Rodapé do painel explica a tela de pausa");
     (window as any).pickerMarkedHtml=document.querySelector('.pk-overlay')!.outerHTML;
     go().click();await flush();
     check(starts.length === 1 && starts[0].source.kind === "monitor" && starts[0].audio.system === true && starts[0].channelId === "channel"
@@ -83,13 +89,30 @@ export async function checkShareFlow(check: (condition: unknown, name: string) =
       "Nova tentativa usa a fonte, o som e o canal revisados");
     const liveState: any = { phase:"live", session_id:1, width:1280, height:720, source_width:1920, source_height:1080,
       quality_height:720, fps:60, fps_target:60, bitrate_bps:1000000, bitrate_target_bps:1000000, audio_active:1,
-      publishing:false, privacy_supported:true, privacy_video:"active", privacy_pending:false };
+      publishing:false, privacy_supported:true, privacy_video:"active", privacy_pending:false, rtt_ms: 34, loss_fraction: 0.05 };
     view.update(liveState);
     const mute = () => view.root.querySelector<HTMLButtonElement>('.share-live-controls [aria-label*="som compartilhado"]')!;
-    check(view.root.classList.contains('is-live') && view.root.querySelector('h1')?.textContent === "Sua live" && !!button("Encerrar live")
+    check(view.root.classList.contains('is-live') && view.root.querySelector('h1')?.textContent?.startsWith("Sua live") && !!button("Encerrar live")
       && !button("Encerrar live").classList.contains("danger") && !button("Encerrar live").classList.contains("primary")
       && view.root.querySelectorAll('.share-health .share-metric').length === 4 && view.root.querySelector('.share-health')?.textContent?.includes("60"),
       "Tela da live traz Sua live, saúde com quatro números e Encerrar live neutro");
+    check(view.root.querySelector('.share-health')?.textContent?.includes('34 ms') && view.root.querySelector('.share-health')?.textContent?.includes('5 %'), "Saúde mostra o RTT ao servidor e a perda recebida");
+    button("Voltar ao canal").click(); button("Minimizar madscreen").click(); await flush();
+    check(backs === 1 && minimizations === 1, "Voltar ao canal e minimizar usam as ações reais da tela");
+    check(view.root.querySelector<HTMLElement>('.share-other-lives')!.hidden, "Enquanto isso não aparece sem outras lives");
+    const sinceSeconds = Math.floor((Date.now() - 761_000) / 1000);
+    view.updateDirectory({ servers: [{ id: "server", name: "Teste", members: [
+      { id: "watcher", username: "watcher", displayName: "Pessoa de teste", avatar: "/fixtures/ana.jpg", online: true },
+    ], channels: [{ id: "channel", name: "Geral", live: [
+      { id: "host", username: "host", displayName: "Host", avatar: null, online: true, live: { title: "Minha live", since: sinceSeconds, viewers: 2 } },
+      { id: "other", username: "other", displayName: "Outra pessoa", avatar: null, online: true, live: { title: "Jogo", since: 1, viewers: 0 } },
+    ] }] }] } as any);
+    view.root.querySelector<HTMLButtonElement>('.share-other-lives button')!.click();
+    check(watched === "other", "Enquanto isso mostra a outra live e permite assistir");
+    check(!button("i"), "Controles da live não têm o botão i");
+    button("Saúde da live").click();
+    check(view.root.querySelector<HTMLDialogElement>('.share-info-dialog')?.open && !!view.root.querySelector('.share-info-dialog .share-quality'), "Detalhes da live abrem a qualidade pelo título Saúde da live");
+    view.root.querySelector<HTMLButtonElement>('.share-info-dialog > button:last-child')!.click(); await flush();
     button("Pausar imagem").click(); await flush();
     check(privacy.length===1 && privacy[0].pause===true && privacy[0].muted===null
       && !view.root.textContent?.includes("Transmissão pausada."), "Pausa envia comando explícito sem anunciar confirmação antecipada");
@@ -108,28 +131,80 @@ export async function checkShareFlow(check: (condition: unknown, name: string) =
     check(button("Pausar imagem").disabled, "Engine antigo não oferece pausa sem suporte confirmado");
     view.update(liveState);await flush();
     view.update({...liveState,publishing:true,publishing_connected:true});await flush();
-    (window as any).shareLiveHtml = view.root.outerHTML;
     streamEvent({ type:"hello", live:true, viewers:2, participants:[
       { viewerId:"first", uid:"watcher", name:"Pessoa de teste" },
       { viewerId:"second", uid:"watcher", name:"Pessoa de teste" },
     ] });
+    (window as any).shareLiveHtml = view.root.outerHTML;
     const summary = trayViewers.at(-1);
     check(summary?.sessionId === 1 && summary.connections === 2 && summary.names.join() === "Pessoa de teste (2 conexões)"
-      && view.root.querySelector(".share-viewer-list li")?.textContent === summary.names[0],
-      "A página da live entrega ao painel local a lista existente sem duplicar quem abriu duas conexões");
+      && summary.channel === "Geral"
+      && summary.since === sinceSeconds * 1000
+      && summary.viewers?.length === 1 && summary.viewers[0].name === "Pessoa de teste" && summary.viewers[0].avatarUrl === "/fixtures/ana.jpg"
+      && view.root.querySelector(".share-viewer-list li strong")?.textContent === summary.names[0]
+      && view.root.querySelector('.share-event-list')?.textContent?.includes('Pessoa de teste começou a assistir'),
+      "A página da live entrega ao painel local a lista, o início e a foto existentes sem duplicar quem abriu duas conexões");
+    const connected = {...liveState,publishing:true,publishing_connected:true};
+    view.update({...connected,height:540}); view.update(connected);
+    view.update({...connected,publishing_connected:false}); view.update(connected); await flush();
+    const events = view.root.querySelector('.share-event-list')!.textContent!;
+    check(events.includes('Qualidade caiu para 540p') && events.includes('Qualidade voltou para 720p'), "Registro mostra a queda e a volta da qualidade");
+    check(events.includes('Conexão oscilou por 1 s'), "Registro mostra por quanto tempo a conexão oscilou");
     view.update(liveState);await flush();
     check(trayViewers.at(-1) === null, "Perder a conexão da live avisa o painel local para limpar a lista");
-    const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    check(view.root.querySelector<HTMLElement>(".share-live-top .ultra-pill")!.hidden && !view.root.querySelector<HTMLElement>(".share-health")!.textContent?.includes("Ultra"), "Tela 11 oculta pílula Ultra em live padrão");
+    view.update({ ...liveState, encoder: "NVIDIA NVENC", codec: "av1", av1_fallback: false }); await flush();
+    const healthFormat = view.root.querySelector<HTMLElement>(".share-health-format")!;
+    check(!healthFormat.hidden && healthFormat.textContent === "FormatoAV1 · NVENC" && !healthFormat.hasAttribute("role"), "Tela 11 exibe Formato AV1 · NVENC");
+    view.update({ ...liveState, encoder: "NVIDIA NVENC", codec: "h264", av1_fallback: true }); await flush();
+    check(!healthFormat.hidden && healthFormat.textContent === "AV1 indisponível nesta live; usando H.264"
+      && healthFormat.dataset.fallback === "true" && healthFormat.getAttribute("role") === "status",
+      "Tela 11 exibe aviso de fallback AV1 com role status");
+    view.update(liveState); await flush();
     const toast = view.root.querySelector<HTMLElement>('.share-toast')!;
-    button("Encerrar live").click();await flush();
-    check(stops === 0 && !toast.hidden && toast.textContent?.includes("Live encerrada") && document.activeElement?.textContent === "Desfazer" && button("Encerrar live").disabled,
-      "Encerrar live mostra o aviso com Desfazer e não para no clique");
-    await wait(1000);button("Desfazer").click();await wait(4600);
-    check(stops === 0 && toast.hidden && !button("Encerrar live").disabled && document.activeElement === button("Encerrar live"), "Desfazer dentro de 5 s não para a live");
-    button("Encerrar live").click();await wait(4500);
-    check(stops === 0, "Antes de 5 s sem desfazer a live continua");
-    await wait(800);
-    check(stops === 1 && toast.hidden, "Sem desfazer, a live para depois de 5 s pelo comando de parar atual");
+    const countdown = toast.querySelector<HTMLElement>('.mono')!;
+    const shell = createServers(client, { onWatch() {}, onShare() {} });
+    shell.update({ me: client.session.user as any, friends: [], incoming: [], outgoing: [], servers: [{ id: "server", name: "Teste", ownerId: "host", role: "owner", channels: [{ id: "channel", name: "Geral", live: [] }], members: [] }] });
+    document.body.append(shell.root); shell.pageHost.append(view.root); shell.setPage("share");
+    const pressF6 = (shiftKey = false) => (document.activeElement as HTMLElement | null)?.dispatchEvent(new KeyboardEvent("keydown", { key: "F6", shiftKey, bubbles: true, cancelable: true }));
+    const endButton = button("Encerrar live");
+    const undoButton = button("Desfazer");
+    const pending = { state: "ending" as const, deadlineMs: Date.now() + 5000 };
+    endButton.click(); await flush();
+    check(endingCommands.at(-1) === "request_end" && toast.hidden, "Pedido aguarda snapshot do engine");
+    view.update({...liveState, ending: pending}); await flush();
+    check(stops === 0 && !toast.hidden && toast.textContent?.includes("Encerrando live…") && countdown.textContent === "5 s"
+      && document.activeElement === undoButton && !countdown.closest('[role="status"]'), "Snapshot expõe contagem e foca Desfazer");
+    pressF6(true); check(document.activeElement === shell.pageHost, "Shift+F6 devolve foco à área");
+    pressF6(); check(document.activeElement === undoButton, "F6 volta ao aviso visível");
+    (window as any).endingCapture = [toast.outerHTML];
+    undoButton.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); await flush();
+    check(endingCommands.at(-1) === "cancel_end" && stops === 0, "Escape pede cancelamento ao engine");
+    view.update({...liveState, ending: null}); await flush();
+    check(toast.hidden && document.activeElement === endButton, "Cancelamento confirmado fecha aviso e devolve foco");
+    endButton.click(); await flush();
+    view.update({...liveState, ending: pending}); await flush();
+    view.update({...liveState, phase:"stopping", ending: {state:"ending", deadlineMs:null}}); await flush();
+    check(!toast.textContent?.includes("Live encerrada"), "Stopping não confirma fim");
+    view.update({...liveState, phase:"idle", ending: {state:"ended", deadlineMs:null}}); await flush();
+    check(toast.textContent?.includes("Live encerrada") && document.activeElement === toast, "Snapshot do engine confirma fim e foca aviso");
+    (window as any).endingCapture.push(toast.outerHTML);
+    view.update({...liveState, ending:null}); await flush();
+    view.update({...liveState, ending:{state:"failed",deadlineMs:null}}); await flush();
+    check(toast.textContent?.includes("Não foi possível encerrar.") && undoButton.textContent === "Tentar novamente" && document.activeElement === undoButton, "Falha foca Tentar novamente");
+    (window as any).endingCapture.push(toast.outerHTML);
+    undoButton.click(); await flush();
+    check(endingCommands.at(-1) === "retry_end", "Nova tentativa pede ação ao engine");
+    view.update({...liveState, phase:"idle", ending:{state:"ended",deadlineMs:null}}); await flush();
+    check(toast.textContent?.includes("Live encerrada"), "Nova tentativa confirma fim pelo snapshot");
+    const outsideFocus = document.createElement("button"); outsideFocus.type = "button"; outsideFocus.textContent = "Fora";
+    document.body.append(outsideFocus);
+    view.update({...liveState, ending: null}); await flush();
+    outsideFocus.focus();
+    view.update({...liveState, phase:"idle", ending:{state:"ended",deadlineMs:null}}); await flush();
+    check(document.activeElement === outsideFocus, "Ended não rouba foco de outra área");
+    outsideFocus.remove();
+    document.body.append(view.root); shell.dispose(); shell.root.remove();
     view.update({...liveState,phase:"stopping"});view.update({...liveState,phase:"idle"});await flush();
     check(button("Compartilhar tela").disabled && view.root.textContent?.includes("Nenhuma fonte selecionada"), "Encerramento normal continua limpando a fonte e exige nova escolha");
     view.dispose?.();view.root.remove();
@@ -137,7 +212,7 @@ export async function checkShareFlow(check: (condition: unknown, name: string) =
     try {
       quick.updateDirectory({ servers: [{ id: "server", name: "Teste", channels: [{ id: "channel", name: "Geral" }] }] } as any);
       quick.startInChannel(destination);await flush();
-      check(document.querySelector('.pk-heading')?.textContent?.includes("o pessoal de # Geral vai ver"), "Início pelo canal abre o painel com o canal na frase de abertura");
+      check(document.querySelector('.pk-heading')?.textContent?.includes("o pessoal do # Geral vai ver"), "Início pelo canal abre o painel com o canal na frase de abertura");
       document.querySelector<HTMLButtonElement>('.pk-card')!.click();await flush();
       check(starts.length === 2, "Marcar a fonte pelo canal não transmite antes de Ir ao vivo");
       go().click();await flush();
@@ -161,6 +236,79 @@ export async function checkShareFlow(check: (condition: unknown, name: string) =
       document.querySelector<HTMLButtonElement>(".pk-go")!.click(); await flush();
       check(starts.length === 4 && starts[3].directSessionId === "d_fixture" && starts[3].channelId === null, "App envia sessão privada explícita ao supervisor sem canal inferido");
     } finally { client.request = originalRequest; direct.dispose?.(); direct.root.remove(); }
+
+    let fixtureUltraSetting = true;
+    let fixtureNvenc: boolean | null = true;
+    const prevInvoke = (window as any).__TAURI_INTERNALS__.invoke;
+    const prevFetch = window.fetch;
+    const prevNow = performance.now.bind(performance);
+    (window as any).__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command === "get_settings") return { quality_height: 1080, quality_fps: 60, ultra_enabled: fixtureUltraSetting };
+      if (command === "list_sources" || command === "list_monitors") return {
+        windows: [{ hwnd: 456, title: "Fonte do fluxo", process: "fixture.exe", width: 1920, height: 1080, icon_png_base64: null, thumbnail_png_base64: null }],
+        monitors: [{ index: 0, name: "Tela de teste", width: 1920, height: 1080, primary: true, thumbnail_png_base64: null }],
+        encoder: null, nvenc_available: fixtureNvenc,
+      };
+      return prevInvoke(command, args);
+    };
+    const ultraPrefView = createShareView(); document.body.append(ultraPrefView.root);
+    try {
+      ultraPrefView.updateDirectory({ servers: [{ id: "server", name: "Teste", channels: [{ id: "channel", name: "Geral" }] }] } as any);
+      ultraPrefView.startInChannel(destination); await flush();
+      const ultraInput = document.querySelector<HTMLInputElement>("#share-ultra-toggle")!;
+      check(ultraInput.checked === true, "Ultra inicia ligado conforme preferência salva");
+    } finally { ultraPrefView.dispose?.(); ultraPrefView.root.remove(); }
+
+    fixtureUltraSetting = false;
+    let nowStep = 0;
+    performance.now = () => { nowStep++; return nowStep >= 8 ? 2150 : 0; };
+    window.fetch = (async () => new Response(new Uint8Array(8))) as any;
+    const ultraFlowView = createShareView(); document.body.append(ultraFlowView.root);
+    try {
+      ultraFlowView.updateDirectory({ servers: [{ id: "server", name: "Teste", channels: [{ id: "channel", name: "Geral" }] }] } as any);
+      ultraFlowView.startInChannel(destination); await flush();
+      document.querySelector<HTMLButtonElement>(".pk-card")!.click(); await flush();
+      const metrics = () => document.querySelector(".pk-side .share-test .share-metrics")?.textContent ?? "";
+      const radio = (label: string) => [...document.querySelectorAll<HTMLButtonElement>(".pk-side .res-option")]
+        .find(item => item.querySelector(".res-title")?.textContent === label)!;
+      radio("720p").click(); await flush();
+      check(metrics().includes("6,2"), "Trocar para 720p recalcula Esta live usa para 6,2 Mb/s");
+      radio("1080p").click(); await flush();
+      check(metrics().includes("14,0"), "Trocar para 1080p recalcula Esta live usa para 14,0 Mb/s");
+      const ultraInput = document.querySelector<HTMLInputElement>("#share-ultra-toggle")!;
+      ultraInput.click(); await flush();
+      const warn = document.querySelector<HTMLElement>(".share-ultra-warn")!;
+      const goBtn = document.querySelector<HTMLButtonElement>(".pk-go")!;
+      check(!warn.hidden && warn.getAttribute("role") === "status" && warn.textContent?.includes("A Ultraqualidade pede pelo menos 10") && !goBtn.disabled, "Aviso de envio abaixo de 10 Mb/s aparece sem bloquear Ir ao vivo");
+      document.querySelector<HTMLButtonElement>(".share-ultra-fallback")!.click(); await flush();
+      check(!ultraInput.checked && warn.hidden && document.querySelector(".pk-side .share-test .share-metrics")?.textContent?.includes("14,0"), "Usar o padrão desliga o Ultra, fecha o aviso e volta a taxa para 14,0 Mb/s");
+      ultraInput.click(); await flush();
+      document.querySelector<HTMLButtonElement>(".share-ultra-keep")!.click(); await flush();
+      check(document.querySelector(".pk-side .share-test .share-metrics")?.textContent?.includes("16,0"), "Esta live usa mostra 16,0 Mb/s com Ultra ligado");
+      radio("720p").click(); await flush();
+      check(metrics().includes("7,1"), "Ultra em 720p recalcula Esta live usa para 7,1 Mb/s");
+      radio("1080p").click(); await flush();
+      check(metrics().includes("16,0"), "Voltar a 1080p em Ultra recalcula Esta live usa para 16,0 Mb/s");
+      check(ultraBitrateBps(6_200_000) === 7_100_000 && ultraBitrateBps(14_000_000) === 16_000_000 && ultraBitrateBps(24_900_000) === 28_500_000, "Paridade Ultra TS/Rust para 720p60, 1080p60 e 1440p60");
+      goBtn.click(); await flush();
+      check(starts.at(-1)?.ultra === true, "Ligar Ultra envia ultra:true ao engine");
+      ultraFlowView.update({ phase: "live", session_id: 21, width: 1920, height: 1080, source_width: 1920, source_height: 1080, fps: 60, fps_target: 60, bitrate_bps: 16_000_000, bitrate_target_bps: 16_000_000, publishing: true, publishing_connected: true, source: "Fonte do fluxo", encoder: "NVENC", audio_active: 1, level: 42, profile_level_id: "42e02a", message: null, message_is_error: false, diagnostic: null }); await flush();
+      const livePill = ultraFlowView.root.querySelector<HTMLElement>(".share-live-top .ultra-pill")!;
+      check(!livePill.hidden && ultraFlowView.root.querySelector<HTMLElement>(".share-health")!.textContent?.includes("1080p Ultra"), "Tela 11 exibe pílula Ultra e Quadros 1080p Ultra em live Ultra");
+    } finally { ultraFlowView.dispose?.(); ultraFlowView.root.remove(); performance.now = prevNow; window.fetch = prevFetch; }
+
+    fixtureNvenc = false;
+    const ultraNoNvencView = createShareView(); document.body.append(ultraNoNvencView.root);
+    try {
+      ultraNoNvencView.updateDirectory({ servers: [{ id: "server", name: "Teste", channels: [{ id: "channel", name: "Geral" }] }] } as any);
+      ultraNoNvencView.startInChannel(destination); await flush();
+      const ultraInput = document.querySelector<HTMLInputElement>("#share-ultra-toggle")!;
+      const hint = document.querySelector<HTMLElement>("#share-ultra-hint")!;
+      check(ultraInput.disabled && ultraInput.getAttribute("aria-describedby") === "share-ultra-hint" && hint.textContent?.includes("Disponível só com placa NVIDIA por enquanto"), "Ultra fica indisponível sem NVENC com motivo acessível");
+    } finally {
+      ultraNoNvencView.dispose?.(); ultraNoNvencView.root.remove();
+      (window as any).__TAURI_INTERNALS__.invoke = prevInvoke;
+    }
   } finally {
     view.dispose?.();view.root.remove();
     (window as any).__TAURI_INTERNALS__ = internals; client.session = session;

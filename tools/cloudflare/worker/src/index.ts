@@ -134,12 +134,12 @@ async function authRoutes(request: Request, env: Env, url: URL): Promise<Respons
   if (method === "POST" && path === "/auth/register") {
     const body = await readJson(request);
     if (body.code && body.acceptInvite !== true) throw new ApiError(400, "aceite_obrigatorio", "Confirme o convite antes de criar a conta.");
-    const result = await hub(env).register(clientIp(request), body.username, body.code, body.displayName);
-    return json({ ...await sessionFor(env, result.uid), recoveryKey: result.recoveryKey });
+    const result = await hub(env).register(clientIp(request), body.username, body.code, body.displayName, body.password);
+    return json(await sessionFor(env, result.uid));
   }
   if (method === "POST" && path === "/auth/login") {
     const body = await readJson(request);
-    const result = await hub(env).login(clientIp(request), body.username, body.recoveryKey);
+    const result = await hub(env).login(clientIp(request), body.username, body.password ?? body.recoveryKey);
     return json(await sessionFor(env, result.uid));
   }
   if (method === "GET" && path === "/api/invites/preview") {
@@ -191,10 +191,10 @@ async function apiRoutes(request: Request, env: Env, url: URL): Promise<Response
   }
   if (path === "/api/me") {
     if (method === "GET") {
-      const { user, recoveryKey } = await hub(env).me(uid);
+      const { user, password, provider } = await hub(env).me(uid);
       const refresh = Math.floor(Date.now() / 1000) - principal.iat > 30 * 86400
         ? await signSession(uid, env.SESSION_SECRET, Math.floor(Date.now() / 1000), principal.sessionId) : null;
-      return json({ user, account: { recoveryKey }, ...(refresh ? { token: refresh.token, exp: refresh.exp } : {}) });
+      return json({ user, account: { password, provider }, ...(refresh ? { token: refresh.token, exp: refresh.exp } : {}) });
     }
     if (method === "PATCH") {
       const body = await readJson(request);
@@ -210,11 +210,11 @@ async function apiRoutes(request: Request, env: Env, url: URL): Promise<Response
       return json({ ok: true });
     }
   }
-  if (method === "POST" && path === "/api/me/recovery-key") {
-    const recoveryKey = await hub(env).rotateRecoveryKey(uid);
-    // Emitida depois do corte gravado em rotateRecoveryKey, então esta sessão continua valendo.
+  if (method === "POST" && path === "/api/me/password") {
+    const body = await readJson(request);
+    await hub(env).changePassword(uid, body.current, body.password);
     const session = await signSession(uid, env.SESSION_SECRET);
-    return json({ recoveryKey, token: session.token, exp: session.exp, user: (await hub(env).me(uid)).user });
+    return json({ token: session.token, exp: session.exp, user: (await hub(env).me(uid)).user });
   }
   const changeDirectory = async (action: string, target: string, value?: unknown, memberId?: string): Promise<Response> => {
     const result = await hub(env).changeDirectory(uid, action, target, value, memberId);
@@ -265,7 +265,7 @@ async function apiRoutes(request: Request, env: Env, url: URL): Promise<Response
   if (method === "GET" && serverInvite?.[1]) return json(await hub(env).listInvites(uid, serverInvite[1]));
   if (method === "POST" && serverInvite?.[1]) {
     const body = await readJson(request);
-    const invite = await hub(env).createInvite(uid, serverInvite[1], body.channelId);
+    const invite = await hub(env).createInvite(uid, serverInvite[1], body.channelId, "server", { expiresInDays: body.expiresInDays, maxUses: body.maxUses });
     return json({ ...invite, link: `${url.origin}/i/${invite.code}` });
   }
   if (method === "GET" && path === "/api/friends") return json(await hub(env).friends(uid));
@@ -286,10 +286,12 @@ async function apiRoutes(request: Request, env: Env, url: URL): Promise<Response
   }
   if (method === "GET" && path === "/api/invites") return json(await hub(env).listInvites(uid));
   const revokeInvite = /^\/api\/invites\/([A-Z0-9]{4}-[A-Z0-9]{4})$/.exec(path);
-  if (method === "DELETE" && revokeInvite?.[1]) { await hub(env).revokeInvite(uid, revokeInvite[1]); return json({ ok: true }); }
+  if (method === "DELETE" && revokeInvite?.[1]) return json({ ok: true, ...await hub(env).revokeInvite(uid, revokeInvite[1]) });
+  const restoreInvite = /^\/api\/invites\/([A-Z0-9]{4}-[A-Z0-9]{4})\/restore$/.exec(path);
+  if (method === "POST" && restoreInvite?.[1]) { await hub(env).restoreInvite(uid, restoreInvite[1], (await readJson(request)).undoToken); return json({ ok: true }); }
   if (method === "POST" && path === "/api/invites") {
     const body = await readJson(request);
-    const invite = await hub(env).createInvite(uid, body.serverId, body.channelId, body.kind ?? "server");
+    const invite = await hub(env).createInvite(uid, body.serverId, body.channelId, body.kind ?? "server", { expiresInDays: body.expiresInDays, maxUses: body.maxUses });
     return json({ ...invite, link: `${url.origin}/i/${invite.code}` });
   }
   if (method === "POST" && path === "/api/invites/redeem") {
@@ -349,6 +351,21 @@ async function route(request: Request, env: Env): Promise<Response> {
       : notice("Instalador indisponível", "O download público ainda não foi configurado. Peça o instalador a quem convidou ou use o navegador.", 503);
     const asset = staticAsset(url, env);
     if (asset) return asset;
+  }
+  if (request.method === "POST" && url.pathname === "/api/upload-probe") {
+    const header = request.headers.get("content-length");
+    const length = header === null ? NaN : Number(header);
+    if (header === null) return new Response(null, { status: 411 });
+    if (!Number.isFinite(length) || length < 0 || length > 4 * 1024 * 1024) return new Response(null, { status: 413 });
+    let bytes = 0;
+    const reader = request.body?.getReader();
+    while (reader) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes > 4 * 1024 * 1024) { await reader.cancel(); return new Response(null, { status: 413 }); }
+    }
+    return json({ ok: true, bytes });
   }
   if (url.pathname.startsWith("/auth/") || url.pathname === "/api/invites/preview") {
     const response = await authRoutes(request, env, url);

@@ -5,12 +5,23 @@ interface SfuStatus {
   mode: "auto" | "cloudflare" | "livekit";
   provider: "cloudflare" | "livekit";
   health: Record<"cloudflare" | "livekit", { status: string; latencyMs: number | null; errorRate: number | null }>;
-  usage: { bytes: { cloudflare: number; livekit: number }; quotaBytes: number; threshold: number; resetsAt: number; quotaEnforced?: boolean };
+  turn?: { status: string; latencyMs: number | null };
+  regions?: { cloudflare: string | null; livekit: string | null };
+  usage: { bytes: { cloudflare: number; livekit: number }; quotaBytes: number; threshold: number; resetsAt: number; quotaEnforced?: boolean; updatedAt?: number | null };
   transitions: { at: number; from: "cloudflare" | "livekit"; to: "cloudflare" | "livekit"; reason: string }[];
 }
 
 const providerName = (id: string): string => id === "cloudflare" ? "Cloudflare" : "LiveKit de reserva";
-const healthName: Record<string, string> = { healthy: "Saudável", degraded: "Degradado", down: "Indisponível", unknown: "Ainda não verificado", unconfigured: "Não configurado" };
+const healthName: Record<string, string> = { healthy: "Saudável", degraded: "Degradado", down: "Indisponível", unknown: "Sem dado", unconfigured: "Não configurado" };
+
+function usageAge(updatedAt: number | null | undefined): string {
+  if (updatedAt == null) return "estimado";
+  const sec = Math.max(0, Math.floor((Date.now() - updatedAt) / 1000));
+  if (sec < 60) return "estimado, atualizado agora";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `estimado, atualizado há ${min} min`;
+  return `estimado, atualizado há ${Math.floor(min / 60)} h`;
+}
 
 /** Só aparece para contas autorizadas pelo Worker; consulta não interrompe sessões existentes. */
 export function createSfuAdminPanel(client: Pick<MadClient, "request">) {
@@ -18,49 +29,68 @@ export function createSfuAdminPanel(client: Pick<MadClient, "request">) {
   let lastTransition = "";
   let controller: AbortController | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
-  const summary = el("div", { class: "stack tight" });
   const alerts = el("div", { class: "alerts" });
-  const transitionNotice = el("div", { class: "small muted", role: "status" });
+  const transitionNotice = el("div", { class: "small muted", role: "status", hidden: true });
   const mode = el("select", { class: "input" },
     el("option", { value: "auto", textContent: "Automático" }),
     el("option", { value: "cloudflare", textContent: "Forçar Cloudflare" }),
     el("option", { value: "livekit", textContent: "Forçar LiveKit de reserva" }));
   mode.setAttribute("aria-label", "Provedor para novas transmissões");
-  const refresh = el("button", { class: "btn sm", type: "button", textContent: "Verificar serviços" });
-  const root = el("div", { class: "card stack", hidden: true },
-    el("h3", {}, "Serviço de transmissão"), summary, transitionNotice,
-    el("label", { class: "field" }, el("span", { class: "label", textContent: "Provedor para novas transmissões" }), mode),
-    el("p", { class: "small muted", textContent: "A troca vale para novas transmissões. As que já estão abertas continuam conectadas. Forçar Cloudflare ignora o limite de uso estimado." }),
-    el("div", { class: "row" }, refresh), alerts);
+  const radioOpts: [string, string, string][] = [
+    ["auto", "Automático", "Escolhe pelo uso do mês e pela saúde das sondas. Recomendado."],
+    ["cloudflare", "Forçar Cloudflare", ""],
+    ["livekit", "Forçar LiveKit", ""],
+  ];
+  const radios = new Map<string, HTMLInputElement>();
+  const radioList = el("div", { class: "sfu-radio-list", role: "radiogroup", ariaLabel: "Provedor das novas lives" }, ...radioOpts.map(([val, title, desc]) => {
+    const input = el("input", { type: "radio", name: "sfu-provider-mode", value: val });
+    radios.set(val, input);
+    input.addEventListener("change", () => { if (input.checked) { mode.value = val; void load({ mode: val }); } });
+    return el("label", { class: "sfu-radio-item" }, input, el("span", { class: "sfu-radio-copy" }, el("strong", {}, title), desc ? el("span", {}, desc) : null));
+  }));
+  mode.classList.add("sfu-sr-select");
+  const usageBar = el("progress", { class: "usage-meter", max: 1, value: 0 });
+  usageBar.setAttribute("aria-label", "Uso estimado da Cloudflare neste ciclo");
+  const usageValue = el("strong", { class: "small" });
+  const usageWhen = el("span", { class: "small muted" });
+  const usageSection = el("div", { class: "sfu-block" }, el("h4", {}, "Uso do mês"), usageBar, el("div", { class: "sfu-usage-row" }, usageValue, usageWhen));
+  const probeList = el("div", {});
+  const probesSection = el("div", { class: "sfu-block" }, el("h4", {}, "Sondas"), probeList);
+  const root = el("div", { class: "card stack sfu-panel", hidden: true },
+    el("h3", {}, "Serviço de transmissão"),
+    el("p", { class: "settings-sub" }, "Só para quem administra o serviço. Ninguém mais vê esta seção."),
+    el("h4", {}, "Provedor das novas lives"), radioList, mode,
+    el("p", { class: "small muted", textContent: "Vale só para lives novas. As que estão no ar continuam onde começaram." }),
+    usageSection, probesSection, transitionNotice, alerts);
 
   async function load(change?: { mode?: string; refresh?: boolean }): Promise<void> {
     if (disposed || !active || loading) return;
     const current = ++sequence;
     controller = new AbortController();
-    loading = mode.disabled = refresh.disabled = true;
+    loading = mode.disabled = true;
     try {
       const status = await client.request<SfuStatus>(change ? "POST" : "GET", "/api/admin/sfu", change, true, controller.signal);
       if (disposed || !active || sequence !== current) return;
       root.hidden = false;
       mode.value = status.mode;
-      const used = status.usage.bytes.cloudflare;
-      const budget = status.usage.quotaEnforced === true ? `Troca em ${(status.usage.threshold * 100).toFixed(0)}%.`
-        : status.usage.quotaEnforced === false ? "Troca por consumo desativada: estimativa sem calibração confirmada."
-          : "Não foi possível determinar se a troca por consumo está ativa.";
-      summary.replaceChildren(
-        el("div", { class: "version" }, el("div", { class: "grow" }, el("span", { class: "small muted" }, "Novas transmissões"), el("b", {}, providerName(status.provider)))),
-        el("p", { class: "small muted" }, `Uso estimado da Cloudflare: ${(used / 1e9).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} GB de ${(status.usage.quotaBytes / 1e9).toLocaleString("pt-BR", { maximumFractionDigits: 0 })} GB. ${budget} Reinício do ciclo: ${new Date(status.usage.resetsAt).toLocaleDateString("pt-BR", { timeZone: "UTC" })} (UTC).`),
-        (() => {
-          const progress = el("progress", { class: "usage-meter", max: Math.max(1, status.usage.quotaBytes), value: Math.max(0, used) });
-          progress.setAttribute("aria-label", "Uso estimado da Cloudflare neste ciclo");
-          return progress;
-        })(),
-        el("p", { class: "small muted" }, "As verificações abaixo medem o serviço de controle. Não foi possível determinar a saúde do vídeo e do áudio por essas sondas."),
-        ...(["cloudflare", "livekit"] as const).map(id => {
-          const health = status.health[id];
-          return el("div", { class: "probe" }, el("div", { class: "grow" }, el("b", {}, providerName(id)), el("span", {}, `Controle${health.latencyMs === null ? "" : ` · resposta ${health.latencyMs} ms`}${health.errorRate === null ? "" : ` · falhas recentes ${(health.errorRate * 100).toFixed(0)}%`}`)),
-            el("span", { class: `state${health.status === "healthy" ? "" : health.status === "unknown" ? " unknown" : " warn"}` }, healthName[health.status] ?? "Ainda não verificado"));
-        }));
+      for (const [val, input] of radios) { input.checked = val === status.mode; input.disabled = false; }
+      const used = Math.max(0, status.usage.bytes.cloudflare);
+      const quota = Math.max(1, status.usage.quotaBytes);
+      usageBar.max = quota;
+      usageBar.value = used;
+      usageValue.textContent = `${Math.round(used / quota * 100)} % da cota gratuita`;
+      usageWhen.textContent = usageAge(status.usage.updatedAt);
+      const regions = status.regions;
+      const turn = status.turn ?? { status: "unknown", latencyMs: null };
+      const rows: [string, { status: string; latencyMs: number | null }][] = [
+        [`Cloudflare${regions?.cloudflare ? `, ${regions.cloudflare}` : ""}`, status.health.cloudflare],
+        [`LiveKit, ${regions?.livekit ?? "região padrão"}`, status.health.livekit],
+        ["TURN reserva", turn],
+      ];
+      probeList.replaceChildren(...rows.map(([name, info]) => el("div", { class: "probe" },
+        el("span", { class: "probe-name" }, name),
+        el("span", { class: "probe-ms mono" }, info.latencyMs === null ? "—" : `${info.latencyMs} ms`),
+        el("span", { class: "probe-state" }, healthName[info.status] ?? "Sem dado"))));
       const transition = status.transitions.at(-1);
       const key = transition ? `${transition.at}/${transition.from}/${transition.to}/${transition.reason}` : "";
       if (transition && key !== lastTransition) {
@@ -70,6 +100,7 @@ export function createSfuAdminPanel(client: Pick<MadClient, "request">) {
             : transition.reason === "cloudflare-recovered" ? "recuperação da Cloudflare" : "escolha manual";
         transitionNotice.textContent = `Troca para ${providerName(transition.to)} em ${new Date(transition.at).toLocaleString("pt-BR")}: ${reason}.`;
       }
+      transitionNotice.hidden = !transitionNotice.textContent;
       alerts.replaceChildren();
       timer ??= setInterval(() => { if (!document.hidden && root.isConnected) void load(); }, 30_000);
     } catch (error) {
@@ -81,14 +112,13 @@ export function createSfuAdminPanel(client: Pick<MadClient, "request">) {
         if (!root.hidden) alerts.replaceChildren(banner("error", "Não foi possível consultar o serviço de transmissão. Tente novamente."));
       }
     } finally {
-      if (sequence === current) loading = mode.disabled = refresh.disabled = false;
+      if (sequence === current) loading = mode.disabled = false;
     }
   }
   mode.addEventListener("change", () => { void load({ mode: mode.value }); });
-  refresh.addEventListener("click", () => { void load({ refresh: true }); });
   const hide = (): void => {
     active = false; sequence++; controller?.abort(); controller = null;
-    loading = mode.disabled = refresh.disabled = false;
+    loading = mode.disabled = false;
     clearInterval(timer); timer = undefined;
   };
   return { root, show() { active = true; void load(); }, hide, dispose() { disposed = true; hide(); } };

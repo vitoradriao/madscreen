@@ -169,6 +169,7 @@ export class ServerDirectory {
     const stopOwners = this.sql.exec<{ user_id: string }>("SELECT user_id FROM live WHERE channel_id = ?", channelId).toArray().map(row => row.user_id);
     this.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM invites WHERE channel_id = ?", channelId);
+      this.sql.exec("DELETE FROM live_watchers WHERE owner_id IN (SELECT user_id FROM live WHERE channel_id = ?)", channelId);
       this.sql.exec("DELETE FROM live WHERE channel_id = ?", channelId);
       this.sql.exec("DELETE FROM channels WHERE id = ?", channelId);
     });
@@ -188,9 +189,16 @@ export class ServerDirectory {
   }
 
   setRole(uid: string, serverId: string, memberId: string, role: unknown): void {
-    this.manage(uid, serverId, true);
+    this.manage(uid, serverId);
+    const actorRole = this.role(uid, serverId);
+    if (actorRole === "member") throw new ApiError(403, "sem_permissao", "Você não pode mudar o papel deste membro.");
     if (role !== "admin" && role !== "member") throw new ApiError(400, "papel_invalido", "Escolha administrador ou membro.");
-    if (this.role(memberId, serverId) === "owner") throw new ApiError(409, "dono_servidor", "O papel do dono não pode ser alterado por esta operação.");
+    const targetRole = this.role(memberId, serverId);
+    if (targetRole === "owner") throw new ApiError(409, "dono_servidor", "O papel do dono não pode ser alterado por esta operação.");
+    // Admin só promove um membro comum; rebaixar, mexer em outro admin ou em si mesmo continua sendo do dono.
+    if (actorRole === "admin" && (role !== "admin" || targetRole !== "member" || memberId === uid)) {
+      throw new ApiError(403, "sem_permissao", "Você não pode mudar o papel deste membro.");
+    }
     this.sql.exec("UPDATE members SET role = ? WHERE server_id = ? AND user_id = ?", role, serverId, memberId);
   }
 
@@ -209,6 +217,7 @@ export class ServerDirectory {
     const notify = this.memberIds(serverId);
     const owners = this.sql.exec<{ user_id: string }>("SELECT user_id FROM live WHERE channel_id IN (SELECT id FROM channels WHERE server_id = ?)", serverId).toArray().map(row => row.user_id);
     this.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM live_watchers WHERE (viewer_id = ? OR owner_id = ?) AND owner_id IN (SELECT user_id FROM live WHERE channel_id IN (SELECT id FROM channels WHERE server_id = ?))", uid, uid, serverId);
       this.sql.exec("DELETE FROM members WHERE server_id = ? AND user_id = ?", serverId, uid);
       this.sql.exec("UPDATE users SET default_server_id = NULL WHERE id = ? AND default_server_id = ?", uid, serverId);
       this.sql.exec("DELETE FROM live WHERE user_id = ? AND channel_id IN (SELECT id FROM channels WHERE server_id = ?)", uid, serverId);
@@ -238,7 +247,14 @@ export class ServerDirectory {
 
   assertManage(uid: string, serverId: string): void { this.manage(uid, serverId); }
 
+  counts(serverId: string): { members: number; live: number } {
+    const members = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM members WHERE server_id = ?", serverId).toArray()[0]?.n ?? 0;
+    const live = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM live l JOIN channels c ON c.id = l.channel_id WHERE c.server_id = ? AND l.updated >= ?", serverId, Math.floor(Date.now() / 1000) - 90).toArray()[0]?.n ?? 0;
+    return { members, live };
+  }
+
   private deleteRows(serverId: string): void {
+    this.sql.exec("DELETE FROM live_watchers WHERE owner_id IN (SELECT user_id FROM live WHERE channel_id IN (SELECT id FROM channels WHERE server_id = ?))", serverId);
     this.sql.exec("DELETE FROM live WHERE channel_id IN (SELECT id FROM channels WHERE server_id = ?)", serverId);
     this.sql.exec("DELETE FROM invites WHERE server_id = ?", serverId);
     this.sql.exec("DELETE FROM members WHERE server_id = ?", serverId);
@@ -249,13 +265,16 @@ export class ServerDirectory {
 
   list(uid: string, online: (id: string) => boolean) {
     const servers = this.sql.exec<{ id: string; name: string; owner_id: string; role: MemberRole }>("SELECT s.id,s.name,s.owner_id,m.role FROM servers s JOIN members m ON m.server_id = s.id WHERE m.user_id = ? ORDER BY s.created_at,s.id", uid).toArray();
-    return servers.map(server => ({
+    return servers.map(server => {
+      const watching = this.sql.exec<{ viewer_id: string; display: string }>("SELECT w.viewer_id,u.display FROM live_watchers w JOIN live l ON l.user_id = w.owner_id JOIN channels c ON c.id = l.channel_id JOIN users u ON u.id = l.user_id WHERE c.server_id = ? AND l.updated >= ? ORDER BY l.since,u.id", server.id, Math.floor(Date.now() / 1000) - 90).toArray();
+      return {
       id: server.id, name: server.name, ownerId: server.owner_id, role: server.role,
-      members: this.sql.exec<{ id: string; username: string; display: string; avatar: string | null; role: MemberRole }>("SELECT u.id,u.username,u.display,u.avatar,m.role FROM members m JOIN users u ON u.id = m.user_id WHERE m.server_id = ? ORDER BY u.display,u.id", server.id).toArray().map(user => ({ id: user.id, username: user.username, displayName: user.display, avatar: safeAvatar(user.avatar), role: user.role, online: online(user.id) })),
+      members: this.sql.exec<{ id: string; username: string; display: string; avatar: string | null; role: MemberRole }>("SELECT u.id,u.username,u.display,u.avatar,m.role FROM members m JOIN users u ON u.id = m.user_id WHERE m.server_id = ? ORDER BY u.display,u.id", server.id).toArray().map(user => ({ id: user.id, username: user.username, displayName: user.display, avatar: safeAvatar(user.avatar), role: user.role, online: online(user.id), watching: watching.find(item => item.viewer_id === user.id)?.display ?? null })),
       channels: this.sql.exec<{ id: string; name: string }>("SELECT id,name FROM channels WHERE server_id = ? ORDER BY created_at,id", server.id).toArray().map(channel => ({
         id: channel.id, name: channel.name,
         live: this.sql.exec<{ id: string; username: string; display: string; avatar: string | null; title: string | null; since: number; viewers: number }>("SELECT u.id,u.username,u.display,u.avatar,l.title,l.since,l.viewers FROM live l JOIN users u ON u.id = l.user_id WHERE l.channel_id = ? AND l.updated >= ? ORDER BY l.since,u.id", channel.id, Math.floor(Date.now() / 1000) - 90).toArray().map(user => ({ id: user.id, username: user.username, displayName: user.display, avatar: safeAvatar(user.avatar), online: online(user.id), live: { title: user.title, since: user.since, viewers: user.viewers, destination: { kind: "channel" as const, channelId: channel.id } } })),
       })),
-    }));
+      };
+    });
   }
 }

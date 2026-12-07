@@ -44,10 +44,26 @@ impl Preset {
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NvencTuning {
+    #[default]
+    UltraLowLatency,
+    LowLatency,
+}
+impl NvencTuning {
+    pub fn native(self) -> sys::NV_ENC_TUNING_INFO {
+        match self {
+            Self::UltraLowLatency => sys::NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
+            Self::LowLatency => sys::NV_ENC_TUNING_INFO_LOW_LATENCY,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub enum MultiPass {
     #[default]
     Disabled,
     QuarterRes,
+    FullRes,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct FrameRate {
@@ -92,7 +108,10 @@ pub struct EncoderConfig {
     pub vbv_frames: u32,
     pub preset: Preset,
     pub multipass: MultiPass,
-    /// Laboratory spatial AQ; disabled by default. No temporal AQ/lookahead.
+    pub nvenc_tuning: NvencTuning,
+    pub lookahead_depth: u16,
+    pub temporal_aq: bool,
+    /// Laboratory spatial AQ; disabled by default.
     pub spatial_aq: bool,
     pub readback_metrics: bool,
     /// Delayed staging readback for FFmpeg backends; remains opt-in until measured.
@@ -120,6 +139,9 @@ impl Default for EncoderConfig {
             vbv_frames: 1,
             preset: Preset::P1,
             multipass: MultiPass::Disabled,
+            nvenc_tuning: NvencTuning::UltraLowLatency,
+            lookahead_depth: 0,
+            temporal_aq: false,
             spatial_aq: false,
             readback_metrics: false,
             async_readback: false,
@@ -177,6 +199,9 @@ impl EncoderConfig {
 
     pub fn validate(&self) -> Result<()> {
         FrameRate::new(self.fps.num, self.fps.den)?;
+        if self.lookahead_depth > 32 {
+            return Err(EncodeError::InvalidConfig("lookahead_depth exige 0..=32"));
+        }
         if self
             .compat_vbv_frames
             .is_some_and(|frames| !(1..=8).contains(&frames))
@@ -253,6 +278,86 @@ impl EncoderConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UltraDecision {
+    pub active: bool,
+    pub reason: &'static str,
+}
+
+struct UltraNvenc {
+    preset: Option<Preset>,
+    h264_profile: Option<H264Profile>,
+    nvenc_tuning: Option<NvencTuning>,
+    vbv_frames: Option<u32>,
+    spatial_aq: Option<bool>,
+    temporal_aq: Option<bool>,
+    multipass: Option<MultiPass>,
+    lookahead_depth: Option<u16>,
+}
+// Definidos pela varredura em corpus de jogo: docs/bench/ultra-nvenc-sweep-jogo-2026-12-06.md
+const ULTRA_NVENC: UltraNvenc = UltraNvenc {
+    preset: Some(Preset::P4),
+    h264_profile: Some(H264Profile::High),
+    nvenc_tuning: None,
+    vbv_frames: None,
+    spatial_aq: None,
+    temporal_aq: None,
+    multipass: None,
+    lookahead_depth: None,
+};
+
+fn apply_ultra_nvenc(base: &EncoderConfig, overrides: &UltraNvenc) -> EncoderConfig {
+    let mut effective = base.clone();
+    if let Some(value) = overrides.preset {
+        effective.preset = value;
+    }
+    if effective.codec == VideoCodec::H264 {
+        if let Some(value) = overrides.h264_profile {
+            effective.h264_profile = value;
+        }
+    }
+    if let Some(value) = overrides.nvenc_tuning {
+        effective.nvenc_tuning = value;
+    }
+    if let Some(value) = overrides.vbv_frames {
+        effective.vbv_frames = value;
+    }
+    if let Some(value) = overrides.spatial_aq {
+        effective.spatial_aq = value;
+    }
+    if let Some(value) = overrides.temporal_aq {
+        effective.temporal_aq = value;
+    }
+    if let Some(value) = overrides.multipass {
+        effective.multipass = value;
+    }
+    if let Some(value) = overrides.lookahead_depth {
+        effective.lookahead_depth = value;
+    }
+    effective
+}
+
+pub fn ultra_overrides(kind: BackendKind, base: &EncoderConfig) -> (EncoderConfig, UltraDecision) {
+    if kind == BackendKind::Nvenc {
+        let effective = apply_ultra_nvenc(base, &ULTRA_NVENC);
+        (
+            effective,
+            UltraDecision {
+                active: true,
+                reason: "suportado",
+            },
+        )
+    } else {
+        (
+            base.clone(),
+            UltraDecision {
+                active: false,
+                reason: "Ultra indisponível neste encoder",
+            },
+        )
+    }
+}
+
 /// The compatibility policy is applied after backend selection, before opening it.
 pub fn compatibility_backend(kind: BackendKind) -> bool {
     matches!(
@@ -295,6 +400,77 @@ pub fn effective_config(kind: BackendKind, requested: &EncoderConfig) -> Encoder
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ultra_is_only_enabled_for_nvenc() {
+        let base = EncoderConfig {
+            preset: Preset::P7,
+            multipass: MultiPass::FullRes,
+            lookahead_depth: 16,
+            temporal_aq: true,
+            ..Default::default()
+        };
+        let (nvenc, decision) = ultra_overrides(BackendKind::Nvenc, &base);
+        assert_eq!(
+            decision,
+            UltraDecision {
+                active: true,
+                reason: "suportado"
+            }
+        );
+        assert_eq!(nvenc.preset, Preset::P4);
+        assert_eq!(nvenc.h264_profile, H264Profile::High);
+        assert_eq!(nvenc.temporal_aq, base.temporal_aq);
+
+        let av1_base = EncoderConfig {
+            codec: VideoCodec::Av1,
+            ..base.clone()
+        };
+        let (av1_nvenc, av1_decision) = ultra_overrides(BackendKind::Nvenc, &av1_base);
+        assert!(av1_decision.active);
+        assert_eq!(av1_nvenc.preset, Preset::P4);
+        assert_eq!(av1_nvenc.h264_profile, av1_base.h264_profile);
+        for kind in [BackendKind::Amf, BackendKind::Qsv, BackendKind::X264] {
+            let (config, decision) = ultra_overrides(kind, &base);
+            assert_eq!(
+                decision,
+                UltraDecision {
+                    active: false,
+                    reason: "Ultra indisponível neste encoder"
+                }
+            );
+            assert_eq!(format!("{config:?}"), format!("{base:?}"));
+        }
+    }
+    #[test]
+    fn ultra_applies_only_specified_overrides() {
+        let base = EncoderConfig::default();
+        let overrides = UltraNvenc {
+            preset: Some(Preset::P7),
+            h264_profile: None,
+            ..ULTRA_NVENC
+        };
+        let effective = apply_ultra_nvenc(&base, &overrides);
+        let mut expected = base;
+        expected.preset = Preset::P7;
+        assert_eq!(format!("{effective:?}"), format!("{expected:?}"));
+    }
+    #[test]
+    fn laboratory_lookahead_and_vbv() -> Result<()> {
+        let mut config = EncoderConfig {
+            fps: FrameRate::new(60, 1)?,
+            bitrate_bps: 20_000_000,
+            lookahead_depth: 33,
+            ..Default::default()
+        };
+        assert!(config.validate().is_err());
+        config.lookahead_depth = 16;
+        config.validate()?;
+        config.vbv_frames = 30;
+        assert_eq!(config.vbv_bits()?, 10_000_000);
+        config.vbv_frames = 60;
+        assert_eq!(config.vbv_bits()?, 20_000_000);
+        Ok(())
+    }
     #[test]
     fn compatibility_policy_preserves_nvenc_amf_and_rolls_back() -> Result<()> {
         let base = EncoderConfig::default();

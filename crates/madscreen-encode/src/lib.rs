@@ -24,7 +24,7 @@ pub mod parameters_ffi;
 pub mod platform;
 pub mod versions;
 
-pub use config::{EncoderConfig, FrameRate, MultiPass, Preset, VideoCodec};
+pub use config::{EncoderConfig, FrameRate, MultiPass, NvencTuning, Preset, VideoCodec};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EncodeError {

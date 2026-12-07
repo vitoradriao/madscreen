@@ -65,7 +65,7 @@ pelas dependências; cada componente mantém sua própria licença e seus avisos
 | colorchoice | 1.0.5 | MIT OR Apache-2.0 |
 | compression-codecs | 0.4.46 | MIT OR Apache-2.0 |
 | compression-core | 0.4.34 | MIT OR Apache-2.0 |
-| cookie | 0.18.2 | MIT OR Apache-2.0 |
+| cookie | 0.18.3 | MIT OR Apache-2.0 |
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 |
 | cpufeatures | 0.3.1 | MIT OR Apache-2.0 |
 | crc32fast | 1.5.3 | MIT OR Apache-2.0 |
@@ -118,7 +118,7 @@ pelas dependências; cada componente mantém sua própria licença e seus avisos
 | fnv | 1.0.7 | Apache-2.0 / MIT |
 | foldhash | 0.1.5 | Zlib |
 | foldhash | 0.2.0 | Zlib |
-| form_urlencoded | 1.2.2 | MIT OR Apache-2.0 |
+| form_urlencoded | 1.2.3 | MIT OR Apache-2.0 |
 | from_variants | 1.0.2 | MIT/Apache-2.0 |
 | from_variants_impl | 1.0.2 | MIT/Apache-2.0 |
 | fs2 | 0.4.3 | MIT/Apache-2.0 |
@@ -134,6 +134,7 @@ pelas dependências; cada componente mantém sua própria licença e seus avisos
 | getrandom | 0.3.4 | MIT OR Apache-2.0 |
 | getrandom | 0.4.3 | MIT OR Apache-2.0 |
 | glob | 0.3.4 | MIT OR Apache-2.0 |
+| global-hotkey | 0.8.0 | Apache-2.0 OR MIT |
 | hashbrown | 0.12.3 | MIT OR Apache-2.0 |
 | hashbrown | 0.15.5 | MIT OR Apache-2.0 |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 |
@@ -203,7 +204,7 @@ pelas dependências; cada componente mantém sua própria licença e seus avisos
 | native-tls | 0.2.18 | MIT OR Apache-2.0 |
 | new_debug_unreachable | 1.0.6 | MIT |
 | nu-ansi-term | 0.50.3 | MIT |
-| num-conv | 0.1.0 | MIT OR Apache-2.0 |
+| num-conv | 0.2.2 | MIT OR Apache-2.0 |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
 | once_cell_polyfill | 1.70.2 | MIT OR Apache-2.0 |
@@ -222,9 +223,9 @@ pelas dependências; cada componente mantém sua própria licença e seus avisos
 | phf_generator | 0.13.1 | MIT |
 | phf_macros | 0.13.1 | MIT |
 | phf_shared | 0.13.1 | MIT |
-| pin-project-lite | 0.2.17 | Apache-2.0 OR MIT |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT |
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 |
-| plist | 1.8.0 | MIT |
+| plist | 1.10.5 | MIT |
 | png | 0.17.16 | MIT OR Apache-2.0 |
 | potential_utf | 0.1.6 | Unicode-3.0 |
 | powerfmt | 0.2.1 | MIT OR Apache-2.0 |
@@ -236,7 +237,7 @@ pelas dependências; cada componente mantém sua própria licença e seus avisos
 | prost-build | 0.14.4 | Apache-2.0 |
 | prost-derive | 0.14.4 | Apache-2.0 |
 | prost-types | 0.14.4 | Apache-2.0 |
-| quick-xml | 0.38.4 | MIT |
+| quick-xml | 0.42.0 | MIT |
 | quinn | 0.11.12 | MIT OR Apache-2.0 |
 | quinn-proto | 0.11.19 | MIT OR Apache-2.0 |
 | quinn-udp | 0.5.16 | MIT OR Apache-2.0 |
@@ -256,6 +257,7 @@ pelas dependências; cada componente mantém sua própria licença e seus avisos
 | regex-syntax | 0.8.11 | MIT OR Apache-2.0 |
 | reqwest | 0.12.28 | MIT OR Apache-2.0 |
 | reqwest | 0.13.5 | MIT OR Apache-2.0 |
+| rfd | 0.16.1 | MIT |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
 | rtrb | 0.3.6 | MIT OR Apache-2.0 |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 |
@@ -319,6 +321,9 @@ pelas dependências; cada componente mantém sua própria licença e seus avisos
 | tauri-macros | 2.6.3 | Apache-2.0 OR MIT |
 | tauri-plugin | 2.6.3 | Apache-2.0 OR MIT |
 | tauri-plugin-deep-link | 2.4.10 | Apache-2.0 OR MIT |
+| tauri-plugin-dialog | 2.7.3 | Apache-2.0 OR MIT |
+| tauri-plugin-fs | 2.5.2 | Apache-2.0 OR MIT |
+| tauri-plugin-global-shortcut | 2.3.2 | Apache-2.0 OR MIT |
 | tauri-plugin-opener | 2.5.5 | Apache-2.0 OR MIT |
 | tauri-plugin-process | 2.3.1 | Apache-2.0 OR MIT |
 | tauri-plugin-single-instance | 2.4.5 | Apache-2.0 OR MIT |
@@ -335,9 +340,9 @@ pelas dependências; cada componente mantém sua própria licença e seus avisos
 | thiserror-impl | 1.0.69 | MIT OR Apache-2.0 |
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 |
 | thread_local | 1.1.10 | MIT OR Apache-2.0 |
-| time | 0.3.45 | MIT OR Apache-2.0 |
-| time-core | 0.1.7 | MIT OR Apache-2.0 |
-| time-macros | 0.2.25 | MIT OR Apache-2.0 |
+| time | 0.3.55 | MIT OR Apache-2.0 |
+| time-core | 0.1.9 | MIT OR Apache-2.0 |
+| time-macros | 0.2.32 | MIT OR Apache-2.0 |
 | tinystr | 0.8.5 | Unicode-3.0 |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
 | tokio | 1.54.1 | MIT |
@@ -377,7 +382,7 @@ pelas dependências; cada componente mantém sua própria licença e seus avisos
 | unicode-segmentation | 1.13.3 | MIT OR Apache-2.0 |
 | unicode-width | 0.2.3 | MIT OR Apache-2.0 |
 | untrusted | 0.9.0 | ISC |
-| url | 2.5.8 | MIT OR Apache-2.0 |
+| url | 2.5.9 | MIT OR Apache-2.0 |
 | urlpattern | 0.3.0 | MIT |
 | utf_types | 1.0.0 | Apache-2.0 OR MIT |
 | utf8_iter | 1.1.0 | Apache-2.0 OR MIT |
@@ -441,7 +446,6 @@ pelas dependências; cada componente mantém sua própria licença e seus avisos
 | zerotrie | 0.2.5 | Unicode-3.0 |
 | zerovec | 0.11.9 | Unicode-3.0 |
 | zerovec-derive | 0.11.7 | Unicode-3.0 |
-| zip | 4.6.1 | MIT |
 | zip | 9.1.3 | MIT |
 | zlib-rs | 0.6.8 | Zlib |
 | zmij | 1.0.23 | MIT |

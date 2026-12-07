@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
-import { randomCode } from "./auth";
-import { ApiError, invalidBody, textField, type Env } from "./common";
+import { randomCode, base64urlEncode, base64urlDecode, constantTimeEqual } from "./auth";
+import { ApiError, integerField, invalidBody, textField, type Env } from "./common";
 import { safeAvatar } from "./oauth";
 import { ServerDirectory, type InviteDestination, type DirectoryChange } from "./servers";
 import { SfuControl, failoverEnabled } from "./sfu-control";
@@ -65,6 +65,7 @@ const USERNAME = /^[a-z0-9_.]{3,20}$/;
 const RESERVED = new Set(["admin", "madscreen", "root", "system", "suporte", "support"]);
 const INVITE_TTL = 7 * 86400;
 const INVITE_USES = 5;
+const INVITE_MAX_USES = 10;
 const MAX_ACTIVE_INVITES = 10;
 /** Segundos sem renovação até uma transmissão deixar de aparecer como ao vivo. */
 const LIVE_TTL = 90;
@@ -90,6 +91,28 @@ function sanitizeUsername(value: string): string {
 async function hashSecret(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "")));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+const PASSWORD_ITERATIONS = 100_000;
+async function hashPassword(password: string, salt: Uint8Array = crypto.getRandomValues(new Uint8Array(16))): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: PASSWORD_ITERATIONS }, key, 256));
+  return `pbkdf2$${PASSWORD_ITERATIONS}$${base64urlEncode(salt)}$${base64urlEncode(bits)}`;
+}
+/** Verifica a senha ou a chave antiga; calcula um hash também para conta inexistente. */
+async function checkSecret(stored: string | null, input: string): Promise<boolean> {
+  const text = new TextEncoder();
+  if (stored?.startsWith("pbkdf2$")) {
+    const [, iterations, salt, hash] = stored.split("$");
+    if (Number(iterations) !== PASSWORD_ITERATIONS || !salt || !hash) return false;
+    return constantTimeEqual(text.encode(await hashPassword(input, base64urlDecode(salt))), text.encode(stored));
+  }
+  if (!stored) { await hashPassword(input); return false; }
+  return constantTimeEqual(text.encode(await hashSecret(input)), text.encode(stored));
+}
+function passwordField(value: unknown): string {
+  if (typeof value !== "string" || value.length < 8 || value.length > 128) throw new ApiError(400, "senha_invalida", "A senha precisa ter de 8 a 128 caracteres.");
+  return value;
 }
 
 function cleanCode(value: unknown): string {
@@ -132,6 +155,8 @@ export class HubDO extends DurableObject<Env> {
         key TEXT PRIMARY KEY, window_start INTEGER NOT NULL, count INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS live (
         user_id TEXT PRIMARY KEY, title TEXT, since INTEGER NOT NULL, viewers INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS live_watchers (
+        owner_id TEXT NOT NULL, viewer_id TEXT NOT NULL, PRIMARY KEY(owner_id, viewer_id));
     `);
     try {
       this.sql.exec("ALTER TABLE live ADD COLUMN updated INTEGER NOT NULL DEFAULT 0");
@@ -139,7 +164,7 @@ export class HubDO extends DurableObject<Env> {
       // Coluna já existe.
     }
     this.directory = new ServerDirectory(ctx.storage);
-    for (const [table, column, type] of [["invites", "kind", "TEXT NOT NULL DEFAULT 'server'"], ["invites", "revoked", "INTEGER NOT NULL DEFAULT 0"], ["live", "direct_id", "TEXT"]]) {
+    for (const [table, column, type] of [["invites", "kind", "TEXT NOT NULL DEFAULT 'server'"], ["invites", "revoked", "INTEGER NOT NULL DEFAULT 0"], ["invites", "revoke_token", "TEXT"], ["invites", "revoked_by", "TEXT"], ["live", "direct_id", "TEXT"]]) {
       if (!this.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`).toArray().some(row => row.name === column)) this.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
     this.sql.exec("CREATE TABLE IF NOT EXISTS invite_redemptions (code TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY(code,user_id))");
@@ -411,14 +436,14 @@ export class HubDO extends DurableObject<Env> {
     return (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM users").toArray()[0]?.n ?? 0) === 0;
   }
 
-  /** Cadastro por nome de usuário + convite de amigo. O primeiro usuário do sistema entra sem convite. */
-  async register(ip: string, usernameInput: unknown, codeInput: unknown, displayInput?: unknown): Promise<{ uid: string; recoveryKey: string }> {
+  /** Cadastro por nome, senha e convite de amigo. O primeiro usuário do sistema entra sem convite. */
+  async register(ip: string, usernameInput: unknown, codeInput: unknown, displayInput?: unknown, passwordInput?: unknown): Promise<{ uid: string }> {
     await this.rateLimit(`reg:${ip}`, 10, 600);
+    const password = passwordField(passwordInput);
     const username = normalizeUsername(usernameInput);
     if (this.findByName(username)) throw new ApiError(409, "usuario_em_uso", "Este nome de usuário já existe.");
-    const recoveryKey = [randomCode(5), randomCode(5), randomCode(5), randomCode(5)].join("-");
     const display = typeof displayInput === "string" && displayInput.trim() ? displayInput.trim().slice(0, 40) : username;
-    const recoveryHash = await hashSecret(recoveryKey);
+    const recoveryHash = await hashPassword(password);
     const user = this.ctx.storage.transactionSync(() => {
       // O hash cede a execução: confira o nome novamente antes de consumir o convite.
       if (this.findByName(username)) throw new ApiError(409, "usuario_em_uso", "Este nome de usuário já existe.");
@@ -430,21 +455,18 @@ export class HubDO extends DurableObject<Env> {
       return created;
     });
     this.pushWithFriends(user.id);
-    return { uid: user.id, recoveryKey };
+    return { uid: user.id };
   }
 
-  /** Volta à conta com nome de usuário + chave de recuperação (mostrada uma vez no cadastro). */
-  async login(ip: string, usernameInput: unknown, recoveryInput: unknown): Promise<{ uid: string }> {
+  /** Volta à conta com nome e senha ou chave antiga. */
+  async login(ip: string, usernameInput: unknown, passwordInput: unknown): Promise<{ uid: string }> {
     await this.rateLimit(`login:${ip}`, 10, 600);
-    if (typeof recoveryInput !== "string") invalidBody();
+    if (typeof passwordInput !== "string") invalidBody();
     const username = normalizeUsername(usernameInput);
+    await this.rateLimit(`login-user:${username.toLowerCase()}`, 10, 900);
     const user = this.findByName(username);
-    const hash = await hashSecret(recoveryInput);
-    // Compara sempre algo para não revelar se o usuário existe pelo tempo de resposta.
-    const expected = user?.recovery_hash ?? "0".repeat(64);
-    let diff = 0;
-    for (let index = 0; index < 64; index++) diff |= expected.charCodeAt(index) ^ hash.charCodeAt(index);
-    if (!user || !user.recovery_hash || diff !== 0) throw new ApiError(401, "credenciais_invalidas", "Usuário ou chave de recuperação incorretos.");
+    const ok = await checkSecret(user?.recovery_hash ?? null, passwordInput);
+    if (!user || !ok) throw new ApiError(401, "credenciais_invalidas", "Usuário ou senha incorretos.");
     return { uid: user.id };
   }
 
@@ -492,25 +514,26 @@ export class HubDO extends DurableObject<Env> {
 
   // ---- conta --------------------------------------------------------------------------------
 
-  /** Conta criada com nome de usuário entra com chave de recuperação; conta de Discord/Google não. */
-  async me(uid: string): Promise<{ user: UserView; recoveryKey: boolean }> {
+  /** Conta criada com nome de usuário usa senha; conta de Discord/Google não. */
+  async me(uid: string): Promise<{ user: UserView; password: boolean; provider: string | null }> {
     const row = this.require(uid);
-    return { user: this.view(row), recoveryKey: row.recovery_hash !== null };
+    const provider = this.sql.exec<{ provider: string }>("SELECT provider FROM identities WHERE user_id = ? ORDER BY provider LIMIT 1", uid).toArray()[0]?.provider ?? null;
+    return { user: this.view(row), password: row.recovery_hash !== null, provider };
   }
 
-  /** Troca a chave de recuperação e derruba as sessões emitidas antes desta troca. */
-  async rotateRecoveryKey(uid: string): Promise<string> {
+  /** Troca a senha e derruba as sessões emitidas antes desta troca. */
+  async changePassword(uid: string, currentInput: unknown, nextInput: unknown): Promise<void> {
     const user = this.require(uid);
-    if (!user.recovery_hash) throw new ApiError(409, "sem_chave", "Esta conta entra pelo Discord ou Google e não usa chave de recuperação.");
-    await this.rateLimit(`recovery:${uid}`, 5, 3600);
-    const recoveryKey = [randomCode(5), randomCode(5), randomCode(5), randomCode(5)].join("-");
-    this.sql.exec("UPDATE users SET recovery_hash = ? WHERE id = ?", await hashSecret(recoveryKey), uid);
+    if (!user.recovery_hash) throw new ApiError(409, "sem_senha", "Esta conta entra pelo Discord ou Google e não usa senha.");
+    await this.rateLimit(`password:${uid}`, 5, 3600);
+    if (typeof currentInput !== "string") invalidBody();
+    if (!(await checkSecret(user.recovery_hash, currentInput))) throw new ApiError(401, "senha_incorreta", "Senha atual incorreta.");
+    const next = passwordField(nextInput);
+    this.sql.exec("UPDATE users SET recovery_hash = ? WHERE id = ?", await hashPassword(next), uid);
     this.sql.exec("INSERT OR REPLACE INTO session_cutoffs (user_id, issued_after) VALUES (?, ?)", uid, Math.floor(Date.now() / 1000));
-    // Cada aparelho confirma em /api/me: o que trocou segue com o token novo, os outros saem. O stream não é tocado.
     for (const socket of this.ctx.getWebSockets(`u:${uid}`)) {
       try { socket.close(4001, "sessao encerrada"); } catch { /* Already closed. */ }
     }
-    return recoveryKey;
   }
 
   async updateMe(uid: string, displayInput: unknown): Promise<UserView> {
@@ -599,40 +622,79 @@ export class HubDO extends DurableObject<Env> {
 
   // ---- convites -----------------------------------------------------------------------------
 
-  async createInvite(uid: string, serverInput?: unknown, channelInput?: unknown, kind: unknown = "server") {
+  async createInvite(uid: string, serverInput?: unknown, channelInput?: unknown, kind: unknown = "server",
+    options: { expiresInDays?: unknown; maxUses?: unknown } = {}) {
     await this.rateLimit(`invite:${uid}`, 20, 600);
     this.require(uid);
     if (kind !== "personal" && kind !== "server") invalidBody();
+    if (kind === "personal" && (options.expiresInDays !== undefined || options.maxUses !== undefined)) invalidBody();
+    const ttl = options.expiresInDays === undefined ? INVITE_TTL : integerField(options.expiresInDays, 1, 7) * 86400;
+    const maxUses = kind === "personal" ? 1 : options.maxUses === undefined ? INVITE_USES : integerField(options.maxUses, 1, INVITE_MAX_USES);
     const destination = kind === "personal" ? undefined : this.directory.inviteTarget(uid,
       serverInput === undefined ? undefined : textField(serverInput, 64),
       channelInput === undefined ? undefined : textField(channelInput, 64));
-    const active = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM invites WHERE user_id = ? AND uses < max_uses AND revoked = 0 AND expires > ?", uid, now()).toArray()[0]?.n ?? 0;
-    if (active >= MAX_ACTIVE_INVITES) throw new ApiError(429, "limite_convites", "Você já tem convites demais ativos. Aguarde algum expirar.");
+    this.assertInviteQuota(uid);
     let code: string;
     do { const raw = randomCode(8); code = `${raw.slice(0, 4)}-${raw.slice(4)}`; }
     while (this.sql.exec("SELECT code FROM invites WHERE code = ?", code).toArray().length);
-    const expiresAt = now() + INVITE_TTL;
-    const maxUses = kind === "personal" ? 1 : INVITE_USES;
+    const expiresAt = now() + ttl;
     this.sql.exec("INSERT INTO invites (code,user_id,expires,max_uses,uses,server_id,channel_id,kind) VALUES (?,?,?,?,0,?,?,?)", code, uid, expiresAt, maxUses, destination?.serverId ?? null, destination?.channelId ?? null, kind);
     return { code, kind, expiresAt, maxUses, destination };
   }
 
   async listInvites(uid: string, serverId?: string) {
     this.require(uid);
-    if (serverId) this.directory.assertManage(uid, serverId);
-    return this.sql.exec<{ code: string; kind: string; expires: number; max_uses: number; uses: number; revoked: number }>(serverId
-      ? "SELECT code,kind,expires,max_uses,uses,revoked FROM invites WHERE server_id = ? ORDER BY expires DESC"
-      : "SELECT code,kind,expires,max_uses,uses,revoked FROM invites WHERE user_id = ? AND kind = 'personal' ORDER BY expires DESC", serverId ?? uid).toArray();
+    if (serverId) {
+      this.directory.assertManage(uid, serverId);
+      return this.sql.exec<{ code: string; kind: string; expires: number; max_uses: number; uses: number; revoked: number; creator_id: string | null; creator_display: string | null; creator_avatar: string | null }>(
+        "SELECT i.code,i.kind,i.expires,i.max_uses,i.uses,i.revoked,u.id AS creator_id,u.display AS creator_display,u.avatar AS creator_avatar FROM invites i LEFT JOIN users u ON u.id = i.user_id WHERE i.server_id = ? ORDER BY i.expires DESC", serverId).toArray()
+        .map(({ creator_id, creator_display, creator_avatar, ...invite }) => ({ ...invite, creator: creator_id ? { id: creator_id, displayName: creator_display ?? "", avatar: safeAvatar(creator_avatar) } : null }));
+    }
+    return this.sql.exec<{ code: string; kind: string; expires: number; max_uses: number; uses: number; revoked: number }>(
+      "SELECT code,kind,expires,max_uses,uses,revoked FROM invites WHERE user_id = ? AND kind = 'personal' ORDER BY expires DESC", uid).toArray();
   }
 
-  async revokeInvite(uid: string, input: string): Promise<void> {
+  private assertInviteQuota(uid: string): void {
+    const active = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM invites WHERE user_id = ? AND uses < max_uses AND revoked = 0 AND expires > ?", uid, now()).toArray()[0]?.n ?? 0;
+    if (active >= MAX_ACTIVE_INVITES) throw new ApiError(429, "limite_convites", "Você já tem convites demais ativos. Aguarde algum expirar.");
+  }
+
+  async revokeInvite(uid: string, input: string): Promise<{ undoToken?: string }> {
     this.require(uid);
     const code = cleanCode(input);
-    const row = this.sql.exec<{ user_id: string; server_id: string | null; kind: string }>("SELECT user_id,server_id,kind FROM invites WHERE code = ?", code).toArray()[0];
+    const row = this.sql.exec<{ user_id: string; server_id: string | null; kind: string; revoked: number }>("SELECT user_id,server_id,kind,revoked FROM invites WHERE code = ?", code).toArray()[0];
     if (!row) throw new ApiError(404, "convite_invalido", "Convite não encontrado.");
     if (row.kind === "server" && row.server_id && row.user_id !== uid) this.directory.assertManage(uid, row.server_id);
     else if (row.kind !== "server" && row.user_id !== uid) throw new ApiError(403, "sem_permissao", "Este convite pertence a outra pessoa.");
-    this.sql.exec("UPDATE invites SET revoked = 1 WHERE code = ?", code);
+    if (row.revoked) {
+      // Revogação antiga não concede Desfazer: invalida qualquer token anterior.
+      this.sql.exec("UPDATE invites SET revoke_token = NULL, revoked_by = NULL WHERE code = ?", code);
+      return {};
+    }
+    const undoToken = crypto.randomUUID();
+    this.sql.exec("UPDATE invites SET revoked = 1, revoke_token = ?, revoked_by = ? WHERE code = ?", undoToken, uid, code);
+    return { undoToken };
+  }
+
+  /** Desfazer a revogação atual. Tudo entre a leitura e o UPDATE é síncrono, sem await. */
+  async restoreInvite(uid: string, input: string, tokenInput: unknown): Promise<void> {
+    this.require(uid);
+    const code = cleanCode(input);
+    const undoToken = textField(tokenInput, 64);
+    const row = this.sql.exec<{ user_id: string; server_id: string | null; kind: string; expires: number; max_uses: number; uses: number; revoked: number; revoke_token: string | null; revoked_by: string | null }>(
+      "SELECT user_id,server_id,kind,expires,max_uses,uses,revoked,revoke_token,revoked_by FROM invites WHERE code = ?", code).toArray()[0];
+    if (!row) throw new ApiError(404, "convite_invalido", "Convite não encontrado.");
+    if (!row.revoked) throw new ApiError(409, "convite_nao_revogado", "Este convite não está revogado.");
+    if (!row.revoke_token || row.revoke_token !== undoToken || row.revoked_by !== uid) throw new ApiError(403, "desfazer_invalido", "Não é mais possível desfazer esta revogação.");
+    if (!this.find(row.user_id)) throw new ApiError(404, "convite_invalido", "Este convite não é válido.");
+    if (row.kind === "server") {
+      if (!row.server_id) throw new ApiError(409, "convite_invalido", "Este convite não pode ser restaurado.");
+      this.directory.assertManage(uid, row.server_id);
+    } else if (row.user_id !== uid) throw new ApiError(403, "sem_permissao", "Este convite pertence a outra pessoa.");
+    if (row.expires <= now()) throw new ApiError(410, "convite_expirado", "Este convite expirou. Peça um novo convite.");
+    if (row.uses >= row.max_uses) throw new ApiError(410, "convite_esgotado", "Este convite atingiu o limite de usos. Peça um novo convite.");
+    this.assertInviteQuota(row.user_id);
+    this.sql.exec("UPDATE invites SET revoked = 0, revoke_token = NULL, revoked_by = NULL WHERE code = ? AND revoked = 1 AND revoke_token = ?", code, undoToken);
   }
 
   async previewInvite(ip: string, codeInput: unknown, uid?: string) {
@@ -641,8 +703,9 @@ export class HubDO extends DurableObject<Env> {
     const row = this.readInvite(code);
     const redeemed = uid ? this.sql.exec("SELECT code FROM invite_redemptions WHERE code = ? AND user_id = ?", code, uid).toArray().length > 0 : false;
     if (!redeemed && row.uses >= row.max_uses) throw new ApiError(410, "convite_esgotado", "Este convite atingiu o limite de usos. Peça um novo convite.");
+    const counts = row.destination ? this.directory.counts(row.destination.serverId) : null;
     return { kind: row.kind, redeemed, inviter: this.view(this.require(row.user_id)), expiresAt: row.expires, maxUses: row.max_uses, uses: row.uses,
-      ...(row.destination ? { server: { id: row.destination.serverId, name: row.destination.serverName }, channel: { id: row.destination.channelId, name: row.destination.channelName } } : {}) };
+      ...(row.destination && counts ? { server: { id: row.destination.serverId, name: row.destination.serverName, memberCount: counts.members, liveCount: counts.live }, channel: { id: row.destination.channelId, name: row.destination.channelName } } : {}) };
   }
 
   async redeemInvite(uid: string, ip: string, codeInput: unknown): Promise<Snapshot> {
@@ -708,18 +771,25 @@ export class HubDO extends DurableObject<Env> {
   }
 
   /** Called by StreamDO with the exact audience of its persisted generation. */
-  async setLive(uid: string, info: { since: number; viewers: number; title: string | null; channelId?: string; destination?: StreamDestination } | null): Promise<boolean> {
+  async setLive(uid: string, info: { since: number; viewers: number; viewerUids?: string[]; title: string | null; channelId?: string; destination?: StreamDestination } | null): Promise<boolean> {
     if (!this.find(uid)) return false;
+    let target: StreamDestination | null = null;
     if (info) {
-      let target: StreamDestination;
       try {
         const previous = this.sql.exec<{ channel_id: string | null; direct_id: string | null }>("SELECT channel_id,direct_id FROM live WHERE user_id = ?", uid).toArray()[0];
         const input = info.destination ?? info.channelId ?? (previous?.direct_id ? { kind: "direct", sessionId: previous.direct_id } : previous?.channel_id);
         target = (await this.resolveShare(uid, input)).destination;
       } catch { return false; }
-      this.sql.exec("INSERT INTO live (user_id,title,since,viewers,updated,channel_id,direct_id) VALUES (?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET title=excluded.title,since=excluded.since,viewers=excluded.viewers,updated=excluded.updated,channel_id=excluded.channel_id,direct_id=excluded.direct_id",
+    }
+    const currentWatchers = info && target?.kind === "channel"
+      ? [...new Set(info.viewerUids ?? [])].filter(id => id !== uid && !!this.find(id)) : [];
+    this.ctx.storage.transactionSync(() => {
+      if (info && target) this.sql.exec("INSERT INTO live (user_id,title,since,viewers,updated,channel_id,direct_id) VALUES (?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET title=excluded.title,since=excluded.since,viewers=excluded.viewers,updated=excluded.updated,channel_id=excluded.channel_id,direct_id=excluded.direct_id",
         uid, info.title, info.since, info.viewers, now(), target.kind === "channel" ? target.channelId : null, target.kind === "direct" ? target.sessionId : null);
-    } else this.sql.exec("DELETE FROM live WHERE user_id = ?", uid);
+      else this.sql.exec("DELETE FROM live WHERE user_id = ?", uid);
+      this.sql.exec("DELETE FROM live_watchers WHERE owner_id = ?", uid);
+      for (const viewer of currentWatchers) this.sql.exec("INSERT INTO live_watchers (owner_id, viewer_id) VALUES (?, ?)", uid, viewer);
+    });
     this.pushWithFriends(uid);
     return true;
   }

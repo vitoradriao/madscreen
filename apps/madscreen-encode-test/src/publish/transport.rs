@@ -24,6 +24,7 @@ pub(super) trait Publisher {
     fn audio_sink(&self) -> Option<Sink>;
     fn audio_counts(&self) -> (u64, u64);
     fn spawn_stats_logger(&self, interval: Duration);
+    fn set_video_paused(&self, _paused: bool) {}
     fn close(self: Box<Self>);
 }
 

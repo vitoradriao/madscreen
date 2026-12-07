@@ -1,5 +1,5 @@
 import { ApiError, type Env } from "./common";
-import { createProvider, type ProviderId, SfuError } from "./sfu";
+import { createProvider, iceServers, type ProviderId, SfuError } from "./sfu";
 
 const INTERVAL = 30_000;
 const LEASE_MS = 40_000;
@@ -23,7 +23,9 @@ interface ControlState {
   changedAt: number;
   checkedAt: number;
   health: Record<ProviderId, Health>;
+  turn?: Health;
   usage: Record<string, Record<ProviderId, number>>;
+  usageUpdatedAt?: number;
   leases: Record<string, Lease>;
   transitions: Transition[];
 }
@@ -60,7 +62,8 @@ export class SfuControl {
   private readonly cycleDay: number;
 
   constructor(private readonly sql: SqlStorage, private readonly env: Env,
-    private readonly probe: (id: ProviderId) => Promise<void> = id => createProvider(env, id).healthCheck()) {
+    private readonly probe: (id: ProviderId) => Promise<void> = id => createProvider(env, id).healthCheck(),
+    private readonly turnProbe: () => ReturnType<typeof iceServers> = () => iceServers(env)) {
     this.quota = numberOption(env.SFU_MONTHLY_QUOTA_BYTES, 1_000_000_000_000, 1, Number.MAX_SAFE_INTEGER);
     this.threshold = numberOption(env.SFU_FAILOVER_THRESHOLD, 0.9, 0.01, 1);
     this.bitrate = numberOption(env.SFU_USAGE_BITRATE_BPS, 30_128_000, 1000, 1_000_000_000);
@@ -70,8 +73,9 @@ export class SfuControl {
     const row = sql.exec<{ data: string }>("SELECT data FROM sfu_control WHERE id=1").toArray()[0];
     this.state = row ? JSON.parse(row.data) as ControlState : {
       mode: "auto", selected: "cloudflare", changedAt: 0, checkedAt: 0,
-      health: { cloudflare: emptyHealth(), livekit: emptyHealth() }, usage: {}, leases: {}, transitions: [],
+      health: { cloudflare: emptyHealth(), livekit: emptyHealth() }, turn: emptyHealth(), usage: {}, leases: {}, transitions: [],
     };
+    this.state.turn ??= emptyHealth();
   }
 
   private save(): void {
@@ -96,7 +100,7 @@ export class SfuControl {
   private flushUsage(at: number): void {
     for (const lease of Object.values(this.state.leases)) {
       const end = Math.min(at, lease.expires);
-      if (lease.provider && lease.viewers > 0) {
+      if (lease.provider && lease.viewers > 0 && end > lease.at) {
         for (let start = lease.at; start < end;) {
           const period = usagePeriod(start, this.cycleDay);
           const until = Math.min(end, period.end);
@@ -104,6 +108,7 @@ export class SfuControl {
           usage[lease.provider] += (until - start) * this.bitrate * lease.viewers / 8000;
           start = until;
         }
+        this.state.usageUpdatedAt = Math.max(this.state.usageUpdatedAt ?? 0, end);
       }
       lease.at = Math.max(lease.at, end);
     }
@@ -125,9 +130,7 @@ export class SfuControl {
     this.save();
   }
 
-  /** Não persiste mensagens de upstream, URLs, nomes, SDP ou credenciais. */
-  outcome(id: ProviderId, ok: boolean, latencyMs: number, status = 0, urgent = false, at = Date.now()): void {
-    const health = this.state.health[id];
+  private record(health: Health, ok: boolean, latencyMs: number, status: number, urgent: boolean, at: number): void {
     health.checkedAt = at;
     health.latencyMs = Math.max(0, Math.round(latencyMs));
     health.samples.push(ok);
@@ -142,6 +145,11 @@ export class SfuControl {
       health.status = health.failures >= 2 ? "down" : "degraded";
       health.lastError = { at, status };
     }
+  }
+
+  /** Não persiste mensagens de upstream, URLs, nomes, SDP ou credenciais. */
+  outcome(id: ProviderId, ok: boolean, latencyMs: number, status = 0, urgent = false, at = Date.now()): void {
+    this.record(this.state.health[id], ok, latencyMs, status, urgent, at);
     this.flushUsage(at);
     this.decide(at);
     this.save();
@@ -185,6 +193,20 @@ export class SfuControl {
         try { await this.probe(id); this.outcome(id, true, Date.now() - started); }
         catch (error) { this.outcome(id, false, Date.now() - started, error instanceof SfuError ? error.upstreamStatus : 0); }
       }));
+      const turn = this.state.turn ??= emptyHealth();
+      if (!this.env.TURN_KEY_ID || !this.env.TURN_KEY_API_TOKEN) {
+        turn.status = "unconfigured";
+        turn.checkedAt = Date.now();
+      } else {
+        const started = Date.now();
+        try {
+          const { iceServers: list } = await this.turnProbe();
+          const ok = list.some(s => [s.urls].flat().some(u => String(u).startsWith("turn")));
+          this.record(turn, ok, Date.now() - started, 0, false, Date.now());
+        } catch (e) {
+          this.record(turn, false, Date.now() - started, e instanceof SfuError ? e.upstreamStatus : 0, false, Date.now());
+        }
+      }
       this.state.checkedAt = Date.now();
       this.flushUsage(Date.now());
       this.decide(Date.now());
@@ -221,6 +243,9 @@ export class SfuControl {
     this.decide(at);
     this.save();
     const period = usagePeriod(at, this.cycleDay);
+    const turn = this.state.turn ?? emptyHealth();
+    const turnConfigured = Boolean(this.env.TURN_KEY_ID && this.env.TURN_KEY_API_TOKEN);
+    const turnFresh = turn.checkedAt > 0 && at >= turn.checkedAt && at - turn.checkedAt <= INTERVAL * 3;
     return { enabled: true, mode: this.state.mode, provider: this.state.selected,
       health: Object.fromEntries(IDS.map(id => { const value = this.state.health[id];
         const fresh = value.checkedAt > 0 && at >= value.checkedAt && at - value.checkedAt <= INTERVAL * 3;
@@ -231,8 +256,11 @@ export class SfuControl {
         errorRate: fresh && value.samples.length ? value.samples.filter(ok => !ok).length / value.samples.length : null,
         lastError: value.lastError,
       }]; })),
+      turn: { status: !turnConfigured ? "unconfigured" : turnFresh ? turn.status : "unknown", latencyMs: turnFresh ? turn.latencyMs : null },
+      regions: { cloudflare: this.env.CF_REGION_LABEL ?? null, livekit: this.env.LIVEKIT_REGION_LABEL ?? null },
       usage: { estimated: true, quotaEnforced: this.env.SFU_USAGE_CALIBRATED === "1", period: period.key, resetsAt: period.end, bitrateBps: this.bitrate,
-        bytes: this.state.usage[period.key] ?? { cloudflare: 0, livekit: 0 }, quotaBytes: this.quota, threshold: this.threshold },
+        bytes: this.state.usage[period.key] ?? { cloudflare: 0, livekit: 0 }, quotaBytes: this.quota, threshold: this.threshold,
+        updatedAt: this.state.usageUpdatedAt ?? null },
       transitions: this.state.transitions.map(value => ({ ...value })),
     };
   }

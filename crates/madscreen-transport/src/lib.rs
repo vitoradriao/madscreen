@@ -40,6 +40,8 @@ pub struct PublishConfig {
     /// `level_idc` real do encoder. Com perfil nativo explícito é escrito no SDP
     /// (perfil e constraints preservados); sem ele usa o nível calculado da saída.
     pub h264_level_idc: Option<u32>,
+    /// Publica AV1 pré-codificado (NVENC) em vez de H.264.
+    pub av1: bool,
 }
 
 /// Constrained Baseline e High: o LiveKit da Magalu casa High pelo perfil desde 23/nov
@@ -183,6 +185,7 @@ impl std::fmt::Debug for PublishConfig {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("audio", &self.audio)
+            .field("av1", &self.av1)
             .field("credentials", &"<ocultas>")
             .finish()
     }
@@ -271,6 +274,7 @@ pub struct LiveKitPublisher {
     stats_generation: Arc<AtomicU64>,
     audio: Option<AudioPusher>,
     max_bitrate_bps: u64,
+    av1: bool,
 }
 
 const AUDIO_SAMPLE_RATE: u32 = 48_000;
@@ -309,18 +313,20 @@ impl AudioPusher {
 }
 
 impl LiveKitPublisher {
-    /// Conecta, cria a fonte pré-codificada (H.264) e publica a faixa de vídeo. Bloqueante.
+    /// Conecta, cria a fonte pré-codificada (H.264 ou AV1) e publica a faixa de vídeo. Bloqueante.
     pub fn connect(config: &PublishConfig) -> Result<Self> {
-        validate_profile(config.preferred_h264_profile.as_deref())?;
         let mut level_idc = None;
-        if config.preferred_h264_profile.is_some() {
-            level_idc = Some(validate_cb_level(
-                config.width,
-                config.height,
-                config.max_fps,
-                config.max_bitrate_bps,
-                config.h264_level_idc,
-            )?);
+        if !config.av1 {
+            validate_profile(config.preferred_h264_profile.as_deref())?;
+            if config.preferred_h264_profile.is_some() {
+                level_idc = Some(validate_cb_level(
+                    config.width,
+                    config.height,
+                    config.max_fps,
+                    config.max_bitrate_bps,
+                    config.h264_level_idc,
+                )?);
+            }
         }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -386,20 +392,7 @@ impl LiveKitPublisher {
             &config.track_name,
             RtcVideoSource::Native(source.clone()),
         );
-        let options = TrackPublishOptions {
-            video_codec: VideoCodec::H264,
-            h264_profile_prefix: config.preferred_h264_profile.clone(),
-            h264_level_idc: level_idc,
-            video_encoder: VideoEncoderBackend::PreEncoded,
-            video_encoding: Some(VideoEncoding {
-                max_bitrate: config.max_bitrate_bps,
-                max_framerate: config.max_fps,
-            }),
-            simulcast: false,
-            source: TrackSource::Screenshare,
-            stream: "madscreen".into(),
-            ..Default::default()
-        };
+        let options = track_options(config, level_idc);
         runtime
             .block_on(
                 room.local_participant()
@@ -463,6 +456,7 @@ impl LiveKitPublisher {
             stats_generation,
             audio,
             max_bitrate_bps: config.max_bitrate_bps,
+            av1: config.av1,
         })
     }
 
@@ -478,10 +472,14 @@ impl LiveKitPublisher {
         }
     }
 
-    /// Entrega um access unit Annex B completo. `timestamp_us` é o instante de captura (época Unix).
+    /// Entrega um access unit H.264 Annex B ou temporal unit AV1 (OBUs) completo. `timestamp_us` é o instante de captura (época Unix).
     pub fn push(&mut self, access_unit: &[u8], keyframe: bool, timestamp_us: i64) -> bool {
         let frame = EncodedVideoFrame {
-            codec: EncodedVideoCodec::H264,
+            codec: if self.av1 {
+                EncodedVideoCodec::AV1
+            } else {
+                EncodedVideoCodec::H264
+            },
             payload: access_unit,
             timestamp_us,
             frame_type: if keyframe {
@@ -580,5 +578,73 @@ impl LiveKitPublisher {
 
     pub fn close(self) {
         let _ = self.runtime.block_on(self.room.close());
+    }
+}
+
+fn track_options(config: &PublishConfig, level_idc: Option<u32>) -> TrackPublishOptions {
+    TrackPublishOptions {
+        video_codec: if config.av1 {
+            VideoCodec::AV1
+        } else {
+            VideoCodec::H264
+        },
+        h264_profile_prefix: if config.av1 {
+            None
+        } else {
+            config.preferred_h264_profile.clone()
+        },
+        h264_level_idc: if config.av1 { None } else { level_idc },
+        video_encoder: VideoEncoderBackend::PreEncoded,
+        video_encoding: Some(VideoEncoding {
+            max_bitrate: config.max_bitrate_bps,
+            max_framerate: config.max_fps,
+        }),
+        simulcast: false,
+        source: TrackSource::Screenshare,
+        stream: "madscreen".into(),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod track_options_tests {
+    use super::{PublishConfig, VideoCodec, VideoEncoderBackend, track_options};
+
+    fn sample_config(av1: bool) -> PublishConfig {
+        PublishConfig {
+            url: "wss://livekit.example".into(),
+            token: None,
+            api_key: String::new(),
+            api_secret: String::new(),
+            room: "room".into(),
+            identity: "pub".into(),
+            track_name: "screen".into(),
+            width: 1920,
+            height: 1080,
+            max_bitrate_bps: 8_000_000,
+            max_fps: 60.0,
+            audio: true,
+            preferred_h264_profile: Some("6400".into()),
+            h264_level_idc: Some(42),
+            av1,
+        }
+    }
+
+    #[test]
+    fn track_options_selects_av1_without_h264_fields() {
+        let h264 = track_options(&sample_config(false), Some(42));
+        assert_eq!(h264.video_codec, VideoCodec::H264);
+        assert_eq!(h264.h264_profile_prefix.as_deref(), Some("6400"));
+        assert_eq!(h264.h264_level_idc, Some(42));
+        assert!(matches!(
+            h264.video_encoder,
+            VideoEncoderBackend::PreEncoded
+        ));
+
+        let av1 = track_options(&sample_config(true), Some(42));
+        assert_eq!(av1.video_codec, VideoCodec::AV1);
+        assert_eq!(av1.h264_profile_prefix, None);
+        assert_eq!(av1.h264_level_idc, None);
+        assert!(matches!(av1.video_encoder, VideoEncoderBackend::PreEncoded));
     }
 }

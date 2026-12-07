@@ -1,5 +1,5 @@
 use clap::{Parser, ValueEnum};
-use madscreen_encode::{EncoderConfig, FrameRate, MultiPass, Preset, VideoCodec};
+use madscreen_encode::{EncoderConfig, FrameRate, MultiPass, NvencTuning, Preset, VideoCodec};
 use std::{path::PathBuf, str::FromStr};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -162,6 +162,12 @@ pub enum InputArg {
 pub enum MultiPassArg {
     Disabled,
     QuarterRes,
+    FullRes,
+}
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum NvencTuningArg {
+    UltraLowLatency,
+    LowLatency,
 }
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum SyncArg {
@@ -231,6 +237,10 @@ pub enum RatePolicyArg {
     version
 )]
 pub struct Options {
+    #[arg(skip)]
+    pub ultra: bool,
+    #[arg(skip)]
+    pub av1_preferred: bool,
     #[arg(skip)]
     pub expected_window_instance: Option<String>,
     /// Automático: hardware na GPU da captura, outros backends e CPU por último.
@@ -304,6 +314,8 @@ pub struct Options {
     pub bitrate_auto: bool,
     #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
     pub vbv_frames: u32,
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=2000))]
+    pub vbv_ms: Option<u32>,
     /// Segundos medidos, após warmup. Zero continua até Ctrl+C.
     #[arg(long, default_value_t = 30)]
     pub duration: u32,
@@ -399,7 +411,13 @@ pub struct Options {
     /// (`docs/bench/idr-convergencia-2026-11-07.md`); `disabled` é o retorno.
     #[arg(long, value_enum, default_value = "quarter-res")]
     pub multipass: MultiPassArg,
-    /// Laboratorio NVENC: AQ espacial; nao habilita lookahead ou AQ temporal.
+    #[arg(long, value_enum, default_value = "ultra-low-latency")]
+    pub nvenc_tuning: NvencTuningArg,
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u16).range(0..=32))]
+    pub lookahead: u16,
+    #[arg(long)]
+    pub temporal_aq: bool,
+    /// Laboratorio NVENC: AQ espacial.
     #[arg(long)]
     pub spatial_aq: bool,
     /// Laboratorio: tempos CPU dos estagios de readback FFmpeg.
@@ -527,11 +545,25 @@ impl Options {
             height,
             fps: self.fps,
             bitrate_bps: if self.bitrate_auto {
-                madscreen_ipc::resolution::auto_bitrate_bps(width, height, self.fps.as_f64())
+                let auto =
+                    madscreen_ipc::resolution::auto_bitrate_bps(width, height, self.fps.as_f64());
+                if self.ultra {
+                    crate::ipc::ultra_bitrate_bps(auto)
+                } else {
+                    auto
+                }
             } else {
                 self.bitrate
             },
-            vbv_frames: self.vbv_frames,
+            vbv_frames: self.vbv_ms.map_or(self.vbv_frames, |ms| {
+                ((f64::from(ms) * self.fps.as_f64() / 1000.0).round() as u32).max(1)
+            }),
+            nvenc_tuning: match self.nvenc_tuning {
+                NvencTuningArg::UltraLowLatency => NvencTuning::UltraLowLatency,
+                NvencTuningArg::LowLatency => NvencTuning::LowLatency,
+            },
+            lookahead_depth: self.lookahead,
+            temporal_aq: self.temporal_aq,
             preset,
             spatial_aq: self.spatial_aq,
             // O diagnóstico da publicação também precisa dos tempos (só Instant::now por estágio).
@@ -556,6 +588,7 @@ impl Options {
             multipass: match self.multipass {
                 MultiPassArg::Disabled => MultiPass::Disabled,
                 MultiPassArg::QuarterRes => MultiPass::QuarterRes,
+                MultiPassArg::FullRes => MultiPass::FullRes,
             },
             intra_refresh: self
                 .intra_refresh_period
@@ -582,6 +615,42 @@ fn parse_profile_level_id(value: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn laboratory_nvenc_cli() -> anyhow::Result<()> {
+        let defaults = Options::try_parse_from(["encode"])?.config(1920, 1080, Preset::P1)?;
+        assert_eq!(defaults.nvenc_tuning, NvencTuning::UltraLowLatency);
+        assert_eq!(defaults.lookahead_depth, 0);
+        assert!(!defaults.temporal_aq);
+        assert_eq!(defaults.vbv_frames, 1);
+        let config = Options::try_parse_from([
+            "encode",
+            "--nvenc-tuning",
+            "low-latency",
+            "--lookahead",
+            "16",
+            "--temporal-aq",
+            "--multipass",
+            "full-res",
+            "--vbv-ms",
+            "500",
+            "--fps",
+            "60",
+        ])?
+        .config(1920, 1080, Preset::P1)?;
+        assert_eq!(config.nvenc_tuning, NvencTuning::LowLatency);
+        assert_eq!(config.lookahead_depth, 16);
+        assert!(config.temporal_aq);
+        assert_eq!(config.multipass, MultiPass::FullRes);
+        assert_eq!(config.vbv_frames, 30);
+        for args in [
+            ["--lookahead", "33"],
+            ["--vbv-ms", "0"],
+            ["--vbv-ms", "2001"],
+        ] {
+            assert!(Options::try_parse_from(["encode", args[0], args[1]]).is_err());
+        }
+        Ok(())
+    }
     #[test]
     fn pipeline_flags_and_defaults() -> anyhow::Result<()> {
         let defaults = Options::try_parse_from(["encode"])?;
@@ -798,6 +867,28 @@ mod tests {
         assert_eq!(config.clamp_h264_bitrate(), None);
         config.h264_level = Some(31);
         assert_eq!(config.clamp_h264_bitrate(), Some((18_000_000, 17_500_000)));
+        Ok(())
+    }
+
+    #[test]
+    fn ultra_auto_bitrate_scales_in_config() -> anyhow::Result<()> {
+        let mut options = Options::try_parse_from(["encode", "--fps", "60"])?;
+        options.bitrate_auto = true;
+        options.ultra = false;
+        assert_eq!(
+            options.config(1920, 1080, Preset::P1)?.bitrate_bps,
+            14_000_000
+        );
+
+        options.ultra = true;
+        assert_eq!(
+            options.config(1920, 1080, Preset::P1)?.bitrate_bps,
+            16_000_000
+        );
+        assert_eq!(
+            options.config(1280, 720, Preset::P1)?.bitrate_bps,
+            7_100_000
+        );
         Ok(())
     }
 }

@@ -44,8 +44,9 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
       .filter(pair => pair !== ".player-top×#titlebar");
     const clipped = [...stage.querySelectorAll(".player-top *, .controls *, .watch-alongside-picker *")].filter(node => {
       if (node.closest("[hidden]") || getComputedStyle(node).display === "none" || node.matches("svg *")) return false;
-      const own = node.getBoundingClientRect(), host = node.closest(".player-top, .controls, .watch-alongside-picker").getBoundingClientRect();
-      return own.width > 0 && (own.left < host.left - 1 || own.right > host.right + 1 || own.top < host.top - 1 || own.bottom > host.bottom + 1);
+      const own = node.getBoundingClientRect(), hostNode = node.closest(".player-top, .controls, .watch-alongside-picker"), host = hostNode.getBoundingClientRect();
+      const slack = 1;
+      return own.width > 0 && (own.left < host.left - slack || own.right > host.right + slack || own.top < host.top - 1 || own.bottom > host.bottom + 1);
     }).map(node => node.className || node.tagName);
     return { stage: box(stage), parts: Object.fromEntries(parts), inside, overlaps, clipped };
   })()`);
@@ -56,8 +57,6 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   await evaluate('document.documentElement.style.setProperty("--controls-idle", "2.5s")');
   await mount();
   await open();
-  assert.notEqual(await evaluate(`getComputedStyle(${q(".watch-layout.watch-immersive")}).position`), "fixed",
-    "Assistir abre em modo teatro com rolagem, fora da camada fixa");
   assert.equal(await evaluate(`!document.fullscreenElement && !${q("[data-window-fs]")}`), true,
     "Assistir não aciona tela cheia");
   const opened = await evaluate(`(() => ({
@@ -66,26 +65,27 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
     back: ${q(".watch-immersive-stage .player-top > .btn:last-child")}.textContent,
     name: ${q(".watch-immersive-stage .who h2")}.textContent,
     meta: ${q(".watch-metadata")}.textContent,
-    viewers: ${q(".watch-spectators")}.textContent,
-    resolution: ${q(".watch-resolution")}.textContent,
+    viewers: ${q(".watch-spectators > span:last-child")}.textContent,
     rail: getComputedStyle(${q(".directory-rail")}).visibility,
     glass: [...document.querySelectorAll(".watch-immersive-stage .glass")].map(node => node.classList[0]),
     titlebarLeft: ${q("#titlebar")}.getBoundingClientRect().left,
     starts: window.watch.starts("bruno"),
   }))()`);
-  assert.deepEqual({ ...opened, meta: opened.meta.split(" · ")[0] }, {
-    immersive: true, page: "watch", back: "# geral", name: "Bruno", meta: "Neon Run — capítulo 4", viewers: "3 espectadores",
-    resolution: "Auto · 1080p", rail: "visible", glass: ["who", "watch-spectators", "btn", "controls", "watch-alongside-picker"], titlebarLeft: 336, starts: 1,
+  assert.deepEqual({ ...opened, meta: opened.meta.split(", ")[0] }, {
+    immersive: true, page: "watch", back: "# geral", name: "Bruno", meta: "Neon Run — capítulo 4", viewers: "3 assistindo",
+    rail: "hidden", glass: ["who", "watch-spectators", "btn", "controls", "watch-alongside-picker"], titlebarLeft: 720, starts: 1,
   });
-  // Teatro: vídeo predominante na primeira tela; a rolagem alcança as estatísticas abaixo dele.
+  await evaluate("window.watch.presence(false)");
+  assert.equal(await evaluate(`document.querySelectorAll('.watch-spectator-avatars .avatar').length`), 1, "Mostra a presença identificada");
+  await evaluate("window.watch.presence(true)");
+  assert.equal(await evaluate(`document.querySelectorAll('.watch-spectator-avatars .avatar').length`), 0, "Não atribui presença a nomes ambíguos");
+  await evaluate("window.watch.update(['bruno', 'carol', 'davi'])");
+  // Teatro ocupa a janela; números técnicos ficam apenas em Detalhes.
   const theater = await evaluate(`(() => {
-    const stage = ${q(".watch-immersive-stage")}.getBoundingClientRect(), stats = ${q(".player-stats")};
-    stats.scrollIntoView({ block: "end" });
-    const r = stats.getBoundingClientRect();
-    return { height: Math.round(stage.height), below: r.top >= stage.bottom, stats: !stats.hidden && getComputedStyle(stats).display !== "none",
-      reached: r.bottom <= innerHeight, servers: getComputedStyle(${q(".server-navigation")}).visibility };
+    const stage = ${q(".watch-immersive-stage")}.getBoundingClientRect();
+    return { height: Math.round(stage.height), stats: !!document.querySelector('.player-stats, .watch-resolution') };
   })()`);
-  assert.deepEqual(theater, { height: 630, below: true, stats: true, reached: true, servers: "visible" }, "Modo teatro");
+  assert.deepEqual(theater, { height: 900, stats: false }, "Modo teatro");
   await evaluate(`${q(".server-page")}.scrollTop = 0; true`);
   const full = await layout();
   assert.ok(full.inside && !full.overlaps.length && !full.clipped.length, JSON.stringify(full));
@@ -142,13 +142,14 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
     const info = ${q(".watch-info")}, style = getComputedStyle(info), pill = ${q(".watch-immersive-stage .controls")}.getBoundingClientRect();
     const copy = panel.querySelector(".watch-help-actions > .btn").getBoundingClientRect();
     return { glass: panel.classList.contains("glass"), width: Math.round(r.width), over: r.right <= stage.right && r.left >= stage.left && r.top >= stage.top && r.bottom <= stage.bottom,
-      abovePill: r.bottom <= pill.top, copyVisible: copy.top >= r.top && copy.bottom <= r.bottom - 1,
+      clearOfPill: r.right <= pill.left || r.left >= pill.right || r.bottom <= pill.top || r.top >= pill.bottom, copyVisible: copy.top >= r.top && copy.bottom <= r.bottom - 1,
       scroll: ${q(".server-page")}.scrollHeight, expanded: info.getAttribute("aria-expanded"), filled: style.backgroundColor !== "rgba(0, 0, 0, 0)",
       sections: [...panel.querySelectorAll("h3")].map(node => node.textContent), rows: [...panel.querySelectorAll("dt")].map(node => node.textContent),
       health: panel.querySelector(".watch-health").dataset.state, tips: panel.querySelectorAll(".watch-tips p").length };
   })()`);
-  assert.deepEqual(details, { glass: true, width: 352, over: true, abovePill: true, copyVisible: true, scroll: scrollBefore, expanded: "true", filled: true,
-    sections: ["Imagem", "Som", "Se algo der errado"], rows: ["Resolução", "Quadros", "Recebendo", "Atraso", "Perdidos", "Som"], health: "online", tips: 2 }, "Detalhes da live");
+  // Tela 09: o painel desce ao lado da barra de controles, sem cobrir, e mostra Fonte quando a live informa.
+  assert.deepEqual(details, { glass: true, width: 352, over: true, clearOfPill: true, copyVisible: true, scroll: scrollBefore, expanded: "true", filled: true,
+    sections: ["Imagem", "Som", "Se algo der errado"], rows: ["Resolução", "Quadros", "Recebendo", "Atraso", "Perdidos", "Som", "Fonte"], health: "online", tips: 2 }, "Detalhes da live");
   assert.match(await focused(), /^Fechar detalhes/);
   await shot("ajuda-1440");
   // Copiar: o rótulo vira "Copiado" e volta depois de 2 s.
@@ -197,7 +198,7 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   await evaluate("window.watch.tracks('davi'); true");
   await until(`!${q(".watch-layout.watch-immersive")} && [...document.querySelectorAll(".watch-panel")].every(node => node.dataset.state === "playing")`, "duas lives");
   assert.equal(await evaluate("window.watch.starts('bruno')"), 1, "Abrir ao lado não refaz a primeira conexão");
-  await evaluate(`[...document.querySelectorAll(".watch-panel")][1].querySelector(".player-top > .btn:last-child").click()`);
+  await evaluate(`[...document.querySelectorAll(".watch-panel")][1].querySelector(".watch-leave").click()`);
   await until(`!!${q(".watch-layout.watch-immersive")}`, "volta a uma live na janela");
 
   // Canal sem outra live.
@@ -293,7 +294,7 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   // Reconexão mantém a última imagem apagada e os controles visíveis; retoma em seguida.
   await evaluate(`window.qaRoom = window.watch.room("bruno"); window.qaRoom.emit("Reconnecting"); true`);
   await until(`${q(".watch-immersive-stage")}.classList.contains("watch-reconnecting")`, "reconectando");
-  assert.equal(await evaluate(`getComputedStyle(${q(".watch-immersive-stage video")}).opacity`), "0.4");
+  assert.equal(await evaluate(`getComputedStyle(${q(".watch-immersive-stage video")}).opacity`), "1");
   assert.match(await evaluate(`${q(".watch-immersive-stage .placeholder")}.textContent`), /Reconectando/);
   await evaluate("document.activeElement.blur(); true");
   await wait(2700);
@@ -330,7 +331,7 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
 
   // Mini-player: o palco destacado sai do modo imersivo e volta a ele ao retornar.
   await evaluate("window.qaMiniRestore = window.watch.stubMiniPlayer(); true");
-  await evaluate(`${q('.watch-immersive-stage .controls > .btn[aria-label="Mini-player"]')}.click()`);
+  await evaluate("window.watch.beforeMinimize(); true");
   const miniStage = `document.querySelector("iframe.qa-mini").contentDocument.querySelector(".stage")`;
   await until(`!!${miniStage} && !!${q(".popout-placeholder")}`, "mini-player aberto");
   await wait(2700);
@@ -361,7 +362,7 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
       await move(width / 2, height / 3);
       if (await evaluate(`${q(".watch-alongside-picker")}.hidden`)) await press("l", 76);
       const frame = await layout();
-      assert.equal(frame.stage[3] - frame.stage[1], Math.round(height * 0.7), "Vídeo com 70% da altura da janela");
+      assert.equal(frame.stage[3] - frame.stage[1], height, "Vídeo ocupa a altura da janela");
       assert.ok(frame.inside && !frame.overlaps.length && !frame.clipped.length, `${label} ${width}: ${JSON.stringify(frame)}`);
       layouts.push({ width, height, theme: label, ...frame });
       await shot(`${label}-${width}`);
@@ -381,12 +382,14 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
       [...stage.querySelectorAll(".controls button")].filter(b=>b.getClientRects().length).length];
   })()`), [340, true, 4]);
   await shot("compacto-1440");
+  assert.ok(await evaluate(`${q(".channel-empty")}.textContent.includes("A live de Bruno continua no canto") && !document.querySelector('[data-focuskey="empty-share"]')`));
   await evaluate(`window.watch.message("bruno", { type: "ended", generation: 9 }); true`);
   await until(`${q(".watch-compact .stage .placeholder")}.textContent.includes("Bruno encerrou a live")`, "fim no cartão");
   assert.equal(await evaluate("window.watch.beforeMinimize()"), true, "Minimizar durante o aviso de fim deixa a janela minimizar sem abrir mini-player");
   assert.equal(await evaluate(`!!${q(".watch-compact .popout-placeholder")}`), false);
   await wait(5150);
   assert.equal(await evaluate(`${q(".watch-compact")}.hidden`), true, "Cartão sai após cinco segundos");
+  assert.ok(await evaluate(`!${q(".channel-empty")}.textContent.includes("continua no canto") && !!document.querySelector('[data-focuskey="empty-share"]')`));
   await evaluate("window.watch.showDirectory(); document.querySelector('[data-focuskey=channel-geral]')?.click(); true");
 
   // Fecha o fullscreen do player compacto e pede o imersivo antes da maximização voltar.
@@ -440,7 +443,7 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   await evaluate("window.watch.dispose(); document.getElementById('app-browser-qa').disabled = false; document.getElementById('web-browser-qa').disabled = true");
 
   return { layouts, checks: [
-    "Assistir: modo teatro sem tela cheia, vídeo com 70% da altura, servidores visíveis e estatísticas alcançadas pela rolagem; topo e pílula em vidro, Auto · 1080p, espectadores e # geral",
+    "Assistir: vídeo ocupa a janela sem ativar a tela cheia; servidores ocultos e métricas nos detalhes",
     "Assistir: controles somem após 2,5 s sem mouse, voltam com movimento e Tab, e não somem com foco de teclado, ajuda ou seletor",
     "Assistir: transição de 240 ms e imediata com movimento reduzido",
     "Assistir: M, I, L e Esc em camadas (seletor, ajuda, tela cheia, canal)",

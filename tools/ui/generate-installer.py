@@ -1,5 +1,6 @@
 """Gera bitmaps NSIS com a marca monocromática existente (Python + Pillow)."""
 from pathlib import Path
+import os
 from PIL import Image, ImageFont, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,7 +24,7 @@ sidebar = Image.new("RGB", (164 * SCALE, 314 * SCALE), "black")
 paste_mark(sidebar, (22, 37), 70, "white")
 header = Image.new("RGB", (150 * SCALE, 57 * SCALE), "black")
 
-font = ImageFont.truetype(str(ROOT / "apps/madscreen-app/src-tauri/windows/fonts/OpenAISans-Regular.ttf"), 15 * SCALE)
+font = ImageFont.truetype(str(Path(os.environ["WINDIR"]) / "Fonts" / "segoeui.ttf"), 15 * SCALE)
 ImageDraw.Draw(header).text((30 * SCALE, 17 * SCALE), "madscreen", font=font, fill="white")
 
 for name, image, size in [("sidebar", sidebar, (164, 314)), ("header", header, (150, 57))]:

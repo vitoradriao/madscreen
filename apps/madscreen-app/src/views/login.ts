@@ -1,44 +1,45 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
 import { clearPkce } from "@shared/client";
-import { createLogin, createRecoveryNotice } from "@shared/ui";
-import { el } from "../dom";
+import { icon } from "@shared/icons";
+import { createLogin } from "@shared/ui";
+import { el, svg } from "../dom";
 import { client, openExternal } from "../session";
 
-export const recoveryFile = isTauri() ? { save: (key: string) => invoke<boolean>("save_recovery_key", { key }) } : {};
+const showcaseItems: [string, string, string, string][] = [
+  ["Bruno", "Neon Run", "live-neon", "av-bruno"],
+  ["Carol", "Vale Antigo", "live-vale", "av-carol"],
+  ["Davi", "Areia Vermelha", "live-areia", "av-davi"],
+];
 
 /** Tela Entrar: Discord/Google abrem o navegador; o app recebe a sessão por polling seguro. */
 export function createLoginScreen(onDone: () => void, signal?: AbortSignal): HTMLElement {
   const holder = el("div", { class: "auth-card card" });
   const defaultTitle = "Compartilhe a tela e o som do jogo com seus amigos";
-  const defaultLead = "Compartilhe uma janela ou tela com um amigo ou em um servidor, com o som do aplicativo. Acompanhe até duas lives ao mesmo tempo.";
+  const defaultLead = "Lives privadas no seu servidor. Quem está jogando não é interrompido.";
   const title = el("h1", { class: "display" }, defaultTitle);
   const lead = el("p", { class: "lead", textContent: defaultLead });
-  const afterLogin = (recoveryKey?: string): void => {
-    clearPkce();
-    if (recoveryKey) {
-      title.textContent = "Conta criada";
-      lead.textContent = "Guarde a sua chave de recuperação para entrar novamente. Depois, abra Amigos para começar.";
-      holder.replaceChildren(createRecoveryNotice(recoveryKey, onDone, recoveryFile));
-    } else onDone();
-  };
+  const afterLogin = (): void => { clearPkce(); onDone(); };
+  const showcase = el("figure", { class: "login-showcase" },
+    el("figcaption", { class: "small muted" }, svg(icon("layoutGrid", "sm")), "Assim fica o seu servidor: as lives como imagem, lado a lado"),
+    el("div", { class: "login-showcase-row", ariaHidden: "true" }, ...showcaseItems.map(([name, game, shot, face]) =>
+      el("div", { class: "login-showcase-tile" },
+        el("div", { class: "login-showcase-shot" }, el("img", { src: `/vitrine/${shot}.jpg`, alt: "" }), el("span", { class: "badge live" }, "Ao vivo")),
+        el("div", { class: "login-showcase-who" }, el("img", { src: `/vitrine/${face}.jpg`, alt: "" }), el("b", {}, name), el("span", {}, game))))));
   holder.append(createLogin(client, { openUrl: (url) => openExternal(url), onLoggedIn: afterLogin,
-    onInviteDestination: (server, channel, inviter) => {
-      title.textContent = server ? (inviter ? `${inviter} convidou você para ${server}` : `Convite para ${server}`) : defaultTitle;
-      lead.textContent = server ? `${channel ? `Você entra direto em # ${channel}. ` : ""}Escolha como acessar ao lado e a live dos seus amigos aparece logo depois.` : defaultLead;
-    }, ...(signal ? { signal } : {}) }));
-  return el(
+    ...(signal ? { signal } : {}) }));
+  const screen = el(
     "div",
     { class: "login-screen" },
-    el("div", { class: "login-brand" }, el("span", { class: "wordmark" }, "m."), "madscreen"),
+    el("div", { class: "login-brand" }, el("span", { class: "directory-brand", ariaHidden: "true" }, "m."), "madscreen"),
     el(
       "main",
       { class: "login-body" },
       el(
         "div",
         { class: "fade-in" },
-        title, lead,
+        title, lead, showcase,
       ),
       holder,
     ),
   );
+  return screen;
 }

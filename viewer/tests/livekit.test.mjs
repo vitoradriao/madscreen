@@ -151,6 +151,21 @@ const connection = { url: "wss://livekit.example.com", token: "test-token", room
 const callbacks = (received = []) => ({ onTrack: x => received.push(x), onTrackRemoved() {}, onReconnecting() {}, onReconnected() {}, onDisconnected() {} });
 const roomOf = () => Room.instances.at(-1);
 
+test("LiveKit solicita alvos Ultra alinhados e mantém o padrão", async () => {
+  for (const [config, videoMs, audioMs] of [[{}, 0, 40], [{ ultra: true }, 250, 250], [{ ultra: true, ultraTargetMs: 400 }, 400, 400]]) {
+    const viewer = new LiveKitViewer({ ...connection, ...config }, true, callbacks()), room = roomOf();
+    await viewer.connect(new AbortController().signal);
+    for (const [kind, expected] of [["video", videoMs], ["audio", audioMs]]) {
+      const item = track(kind);
+      item.receiver = Object.create({ jitterBufferTarget: null, playoutDelayHint: null });
+      room.emit(RoomEvent.TrackSubscribed, item, publication(kind), { identity: "p-a" });
+      assert.equal(item.receiver.jitterBufferTarget, expected);
+      assert.equal(item.receiver.playoutDelayHint, expected / 1000);
+    }
+    viewer.close();
+  }
+});
+
 test("diagnóstico de áudio preserva falhas e temporização sem conteúdo ou identificadores", async () => {
   await withSamples(async ({sample,session}) => {
     const audio = { id:"private-track", type:"inbound-rtp", kind:"audio", packetsReceived:100,
@@ -299,6 +314,26 @@ class Video extends EventTarget {
   srcObject=null; muted=false; volume=0.42; readyState=2; videoWidth=1920;
   play() { return Promise.resolve(); }
 }
+
+test("WatchSession aplica override Ultra válido e esquece a preferência ao encerrar", async () => {
+  const original = globalThis.localStorage;
+  try {
+    for (const [ultra, stored, expected] of [[true, "150", 150], [true, "401", 250], [true, "1.5", 250], [false, "150", 0], [undefined, "150", 0]]) {
+      globalThis.localStorage = { getItem: () => stored };
+      const client = { session: { user: { username: "viewer" } }, async request() { return { provider: "livekit", viewerId: "viewer", generation: 1, audio: true, ultra, livekit: connection }; } };
+      const session = new WatchSession(client, "owner", new Video(), { onState() {} });
+      session.live = true;
+      await session.negotiate();
+      const item = track("video");
+      item.receiver = Object.create({ jitterBufferTarget: null, playoutDelayHint: null });
+      roomOf().emit(RoomEvent.TrackSubscribed, item, publication("video"), { identity: "p-a" });
+      assert.equal(item.receiver.jitterBufferTarget, expected);
+      assert.equal(session.getDiagnostics().ultra, ultra === true);
+      await session.teardown(false);
+      assert.equal(session.getDiagnostics().ultra, false);
+    }
+  } finally { globalThis.localStorage = original; }
+});
 
 test("WatchSession usa a mesma mídia/volume/heartbeat no LiveKit sem SDP nem ICE Cloudflare", async () => {
   const requests=[];

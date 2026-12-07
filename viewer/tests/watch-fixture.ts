@@ -45,7 +45,7 @@ export function mountWatch(app: boolean, media: WatchMedia) {
   const view = app ? createWatchView(() => select("watch"), () => select("servers"), (destination, friendId) => {
     select("servers");
     returnTo(destination, friendId);
-  }) : null;
+  }, () => directory.show()) : null;
   const layout = view?.panel ?? createWatchLayout(media.client, {
     onAdd() {},
     onBack(destination, friendId) {
@@ -60,6 +60,8 @@ export function mountWatch(app: boolean, media: WatchMedia) {
   const directory = createServers(media.client, {
     watchLabel: username => layout.actionLabel(username),
     watchCount: () => layout.count,
+    watchingName: () => layout.watchingName,
+    onShare() {},
     onWatch(friend, alongside) {
       if (view) {
         if (!alongside) select("watch");
@@ -81,12 +83,14 @@ export function mountWatch(app: boolean, media: WatchMedia) {
     document.querySelector(".shell")!.append(view.compact);
   }
   directory.setConnected(true);
-  const update = (names: string[]): void => {
+  const update = (names: string[], presence?: "unique" | "ambiguous"): void => {
+    const members = presence ? [{ id: "edu", username: "edu", displayName: "Edu", avatar: null, role: "member" as const, online: true, watching: "Bruno" }] : [];
+    const duplicate = presence === "ambiguous" ? [{ ...lives[0]!, id: "bruno-2", username: "bruno-2" }] : [];
     const snapshot = {
       me: media.client.session!.user, friends: [], incoming: [], outgoing: [],
       servers: [{
-        id: geral.serverId, name: geral.serverName, role: "member" as const, ownerId: "bruno", members: [],
-        channels: [{ id: "geral", name: "geral", live: lives.filter(item => names.includes(item.username)) }, { id: "jogos", name: "jogos", live: [] }],
+        id: geral.serverId, name: geral.serverName, role: "member" as const, ownerId: "bruno", members,
+        channels: [{ id: "geral", name: "geral", live: lives.filter(item => names.includes(item.username)) }, { id: "jogos", name: "jogos", live: duplicate }],
       }],
     };
     directory.update(snapshot);
@@ -98,6 +102,7 @@ export function mountWatch(app: boolean, media: WatchMedia) {
 
   return {
     update,
+    presence: (ambiguous: boolean) => update(["bruno", "carol", "davi"], ambiguous ? "ambiguous" : "unique"),
     page: () => active,
     beforeMinimize: () => layout.openMiniPlayer(),
     /** Volta ao diretório sem fechar as lives (no viewer web, como "Assistir outra"). */

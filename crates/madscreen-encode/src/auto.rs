@@ -30,6 +30,17 @@ impl AutoEncoder {
         bgra: bool,
         requested: Option<BackendKind>,
     ) -> Result<Self> {
+        Self::new_with_ultra(gpu, config, textures, bgra, requested, false)
+    }
+
+    pub fn new_with_ultra(
+        gpu: &GpuDevice,
+        config: EncoderConfig,
+        textures: &[ID3D11Texture2D],
+        bgra: bool,
+        requested: Option<BackendKind>,
+        ultra: bool,
+    ) -> Result<Self> {
         let mut config = config;
         config.compat_tuning &= crate::config::compat_tuning_enabled();
         config.validate()?;
@@ -37,6 +48,7 @@ impl AutoEncoder {
         let mut refused = Vec::new();
         let (kind, backend) = backend::select(backend::candidates(adapter.vendor_id, requested), |kind| {
             let effective = crate::config::effective_config(kind, &config);
+            let effective = if ultra { crate::config::ultra_overrides(kind, &effective).0 } else { effective };
             let result = effective.validate().and_then(|_| match kind {
                 BackendKind::Nvenc => NvencEncoder::new(gpu, effective.clone(), textures, bgra).map(|e| Backend::Nvenc(Box::new(e))),
                 _ if bgra => Err(EncodeError::InvalidConfig("AMF/QuickSync/x264 exigem entrada NV12")),

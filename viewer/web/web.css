@@ -1,4 +1,5 @@
 /* Layout do viewer web. Cores, fontes e componentes vêm de ../shared/tokens.css. */
+html, body { overflow-x: clip; }
 #app { min-height: 100%; display: flex; flex-direction: column; }
 .web-directory { width: 100%; max-width: none; margin: 0; padding: 0; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .web-directory > .server-view { flex: 1; min-height: calc(100dvh - 60px); }
@@ -33,3 +34,6 @@
   .side { border-right: 0; border-bottom: 1px solid var(--border); max-height: 52vh; }
   .main .stage { min-height: 220px; aspect-ratio: 16 / 9; height: auto; }
 }
+
+/* Web: a página rola e não dá altura ao player; o teatro volta a 70% da altura, como na #93 (tela cheia continua ocupando tudo). */
+.web-watching .watch-immersive .watch-panel > .stage:not([data-window-fs], :fullscreen) { height: 70dvh; aspect-ratio: auto; }

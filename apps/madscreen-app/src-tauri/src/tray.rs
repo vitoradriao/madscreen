@@ -1,5 +1,5 @@
 //! Controles do compartilhamento fora da janela principal.
-use crate::engine::{Engine, Phase, ShareState};
+use crate::engine::{EndingState, Engine, Phase, ShareState};
 use madscreen_ipc::privacy::VideoState;
 use tauri::{
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
@@ -50,7 +50,15 @@ fn control_action(app: &AppHandle, action: &str) -> Result<(), String> {
         ),
         "audio" => engine.privacy(app, None, Some(!state.audio_muted)),
         "stop" => {
-            engine.stop(app);
+            match state
+                .ending
+                .as_ref()
+                .map(|ending| (ending.state, ending.deadline_ms))
+            {
+                Some((EndingState::Ending, Some(_))) => engine.cancel_end(app),
+                Some((EndingState::Failed, _)) => engine.retry_end(app),
+                _ => engine.request_end(app),
+            }
             Ok(())
         }
         _ => Err("Ação indisponível.".into()),
@@ -66,14 +74,20 @@ fn controls_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     if let Some(window) = app.get_webview_window(LIVE_CONTROLS) {
         return Ok(window);
     }
-    let window = WebviewWindowBuilder::new(app, LIVE_CONTROLS, WebviewUrl::App("tray.html".into()))
-        .title("Controle da live — madscreen")
-        .inner_size(if cfg!(windows) { 320. } else { 300. }, 360.)
-        .decorations(!cfg!(windows))
-        .skip_taskbar(cfg!(windows))
-        .resizable(false)
-        .visible(false)
-        .build()?;
+    let builder =
+        WebviewWindowBuilder::new(app, LIVE_CONTROLS, WebviewUrl::App("tray.html".into()))
+            .title("Controle da live, madscreen")
+            .inner_size(
+                if cfg!(windows) { 360. } else { 300. },
+                if cfg!(windows) { 416. } else { 360. },
+            )
+            .decorations(!cfg!(windows))
+            .skip_taskbar(cfg!(windows))
+            .resizable(false)
+            .visible(false);
+    #[cfg(windows)]
+    let builder = builder.additional_browser_args(&app.state::<crate::WebviewBrowserArgs>().0);
+    let window = builder.build()?;
     let handle = window.clone();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Focused(false)) && cfg!(windows) {
@@ -292,7 +306,22 @@ pub fn update(app: &AppHandle, state: &ShareState) {
     };
     if let Some(items) = app.try_state::<TrayItems>() {
         let _ = items.state.set_text(tip);
-        let _ = items.stop.set_enabled(active);
+        let retry = state
+            .ending
+            .as_ref()
+            .is_some_and(|e| e.state == EndingState::Failed);
+        let cancel = state
+            .ending
+            .as_ref()
+            .is_some_and(|e| e.state == EndingState::Ending && e.deadline_ms.is_some());
+        let _ = items.stop.set_enabled(active || retry || cancel);
+        let _ = items.stop.set_text(if cancel {
+            "Desfazer encerramento"
+        } else if retry {
+            "Tentar encerrar de novo"
+        } else {
+            "Encerrar live"
+        });
         let _ = items
             .pause
             .set_enabled(live && state.privacy_supported && !state.privacy_pending);

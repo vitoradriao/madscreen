@@ -13,7 +13,7 @@ export interface WatchView extends View {
 }
 
 /** Até duas transmissões pelo provedor selecionado no Worker, também em segundo plano. */
-export function createWatchView(onExpand: () => void, onAdd: () => void, onBack: (destination: InviteDestination | null, friendId: string | undefined) => void): WatchView {
+export function createWatchView(onExpand: () => void, onAdd: () => void, onBack: (destination: InviteDestination | null, friendId: string | undefined) => void, onClear: () => void): WatchView {
   const compact = el("aside", { class: "watch-compact", hidden: true, ariaLabel: "Transmissões em reprodução" });
   const panel = createWatchLayout(client, {
     onAdd,
@@ -42,6 +42,7 @@ export function createWatchView(onExpand: () => void, onAdd: () => void, onBack:
     started = false;
     compact.hidden = true;
     root.replaceChildren(empty);
+    onClear();
   }
   return {
     root,

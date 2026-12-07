@@ -14,6 +14,10 @@ pub struct Settings {
     /// Contorno para freezes no decoder acelerado do WebView2. Requer reinício.
     pub software_video_decode: bool,
     pub tray_notice_seen: bool,
+    #[serde(default)]
+    pub ultra_enabled: bool,
+    #[serde(default)]
+    pub av1_enabled: bool,
 }
 
 impl Default for Settings {
@@ -24,6 +28,8 @@ impl Default for Settings {
             quality_fps_chosen: false,
             software_video_decode: false,
             tray_notice_seen: false,
+            ultra_enabled: false,
+            av1_enabled: false,
         }
     }
 }
@@ -59,15 +65,21 @@ mod tests {
     fn existing_preferences_keep_hardware_decode_until_opt_in() -> Result<(), serde_json::Error> {
         let old: Settings = serde_json::from_str(r#"{"quality_height":720,"quality_fps":30}"#)?;
         assert!(!old.software_video_decode);
+        assert!(!old.ultra_enabled);
+        assert!(!old.av1_enabled);
         // O 60 FPS salvo por versões anteriores era só o último usado, não escolha explícita.
         assert!(!old.quality_fps_chosen);
         assert_eq!((old.quality_height, old.quality_fps), (720, 30));
         let enabled = Settings {
             software_video_decode: true,
+            ultra_enabled: true,
+            av1_enabled: true,
             ..old
         };
         let restored: Settings = serde_json::from_slice(&serde_json::to_vec(&enabled)?)?;
         assert!(restored.software_video_decode);
+        assert!(restored.ultra_enabled);
+        assert!(restored.av1_enabled);
         assert_eq!((restored.quality_height, restored.quality_fps), (720, 30));
         Ok(())
     }

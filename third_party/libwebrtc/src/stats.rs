@@ -336,7 +336,7 @@ pub mod dictionaries {
     #[serde(rename_all = "camelCase")]
     #[serde(default)]
     pub struct ReceivedRtpStreamStats {
-        pub packets_received: u64,
+        pub packets_received: Option<u64>,
         pub packets_lost: i64,
         pub jitter: f64,
     }

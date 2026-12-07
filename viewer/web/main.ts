@@ -1,10 +1,9 @@
-import { confirmInvite } from "../shared/invite-ui";
-import { ApiFailure, MadClient, clearPkce, clearInvite, pendingInvite, rememberInvite, type FriendView, type Snapshot } from "../shared/client";
+import { confirmInvite, createInviteLanding, inviteAppUrl } from "../shared/invite-ui";
+import { ApiFailure, MadClient, clearPkce, clearInvite, inviteCodeFrom, pendingInvite, rememberInvite, type FriendView, type Snapshot } from "../shared/client";
 import { banner, el, svg } from "../shared/dom";
 import { icon } from "../shared/icons";
-import { createLogin, createRecoveryNotice, createWatchLayout, avatar } from "../shared/ui";
+import { createLogin, createWatchLayout, avatar } from "../shared/ui";
 import { createServers } from "../shared/servers-ui";
-import { createInviteLanding } from "../shared/invite-ui";
 
 const client = new MadClient(location.origin);
 const app = document.getElementById("app")!;
@@ -20,8 +19,11 @@ function storedWatch(): string | null { try { return sessionStorage.getItem("ms.
 function rememberWatch(username: string | null): void {
   try { if (username) sessionStorage.setItem("ms.watch", username); else sessionStorage.removeItem("ms.watch"); } catch { /* Sem armazenamento: vale só nesta página. */ }
 }
-function topbar(right?: HTMLElement): HTMLElement {
-  return el("header", { class: "topbar" }, el("div", { class: "brand" }, svg(icon("logo")), "madscreen"), right ?? null);
+function topbar(right?: HTMLElement, invite = false): HTMLElement {
+  const brand = invite
+    ? el("div", { class: "brand invite-brand" }, el("span", { class: "invite-brand-mark", ariaHidden: "true" }, "m."), "madscreen")
+    : el("div", { class: "brand" }, svg(icon("logo")), "madscreen");
+  return el("header", { class: `topbar${invite ? " invite-topbar" : ""}` }, brand, right ?? null);
 }
 function mount(...nodes: HTMLElement[]): void {
   disposeWorkspace(); hub?.close(); hub = null; app.replaceChildren(...nodes);
@@ -31,11 +33,7 @@ function showLogin(): void {
   loginAbort?.abort(); loginAbort = new AbortController();
   document.title = "madscreen · entrar";
   const holder = el("div", { class: "auth-card card" });
-  const afterLogin = (recoveryKey?: string): void => {
-    clearPkce();
-    if (recoveryKey) holder.replaceChildren(createRecoveryNotice(recoveryKey, () => void showWorkspace()));
-    else void showWorkspace();
-  };
+  const afterLogin = (): void => { clearPkce(); void showWorkspace(); };
   if (startupInviteError) holder.append(banner("error", startupInviteError));
   holder.append(createLogin(client, { openUrl: url => { location.href = url; }, onLoggedIn: afterLogin, ...(pendingInvite() ? { invite: pendingInvite() ?? undefined } : {}), signal: loginAbort.signal }));
   mount(topbar(), el("main", { class: "hero" }, el("div", { class: "fade-in" },
@@ -63,6 +61,7 @@ async function showWorkspace(): Promise<void> {
   if (wanted) rememberWatch(wanted);
   const watchPanel = createWatchLayout(client, {
     onAdd: () => chooseAnother(),
+    onWatchChange: stream => history.replaceState(null, "", `/watch?u=${encodeURIComponent(stream.username)}`),
     onBack: (destination, friendId) => {
       showDirectory();
       if (destination) servers.select(destination);
@@ -77,7 +76,7 @@ async function showWorkspace(): Promise<void> {
     watchLabel: username => watchPanel.actionLabel(username),
     watchCount: () => watchPanel.count,
     onWatch: open,
-    onSnapshot: next => { receivedSnapshot = true; update(next); },
+    onSnapshot: next => { receivedSnapshot = true; const loading = (client as { channelLoading?: boolean }).channelLoading === true; if (loading) servers.showChannelLoading(next); else update(next); },
   });
   function showDirectory(): void { watchPanel.setExpanded(false); watchPanel.stop(); servers.show(); opened = false; wanted = null; rememberWatch(null); history.replaceState(null, "", "/watch"); main.replaceChildren(alerts, servers.root); }
   function showWatching(): void {
@@ -119,7 +118,7 @@ async function showWorkspace(): Promise<void> {
       if (stream) open(stream);
     }
   };
-  hub = client.connectHub({ onSnapshot: next => { receivedSnapshot = true; update(next); },
+  hub = client.connectHub({ onSnapshot: next => { receivedSnapshot = true; const loading = (client as { channelLoading?: boolean }).channelLoading === true; if (loading) servers.showChannelLoading(next); else update(next); },
     onState: connected => { if (!disposed) servers.setConnected(connected); },
     onAuthLost: () => { if (!disposed) void client.logout().then(showLogin); } });
   void client.servers().then(next => { if (!receivedSnapshot) update(next); }).catch(error => { if (!disposed && !receivedSnapshot) servers.showError(error); });
@@ -146,7 +145,13 @@ async function showWorkspace(): Promise<void> {
   void joinPending();
 }
 
-if (inviteMatch?.[1]) mount(topbar(), createInviteLanding(client, inviteMatch[1], params.get("u")));
+if (inviteMatch?.[1]) {
+  let appLink: HTMLElement | undefined;
+  try {
+    appLink = el("a", { class: "invite-app-link", href: inviteAppUrl(inviteCodeFrom(inviteMatch[1], client.base)), textContent: "Já tenho o app" });
+  } catch { /* Código inválido na URL: a página exibe o erro sem link no cabeçalho. */ }
+  mount(topbar(appLink, true), createInviteLanding(client, inviteMatch[1], params.get("u")));
+}
 else {
   const invite = params.get("invite");
   if (invite) { try { rememberInvite(invite, client.base); } catch (error) { clearInvite(); startupInviteError = error instanceof Error ? error.message : "Convite inválido."; } }

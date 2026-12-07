@@ -369,10 +369,12 @@ impl Live {
         config: &EncoderConfig,
         governor_enabled: bool,
         governor_cpu_signals: bool,
+        ultra_active: bool,
     ) -> Result<Self> {
         // Laboratório #14: AV1 só pelo transporte do Worker/laboratório local, com opt-in explícito.
         let lab_av1 = config.codec == madscreen_encode::VideoCodec::Av1
-            && std::env::var("MADSCREEN_LAB_AV1_PUBLISH").is_ok_and(|value| value == "1")
+            && (std::env::var("MADSCREEN_LAB_AV1_PUBLISH").is_ok_and(|value| value == "1")
+                || options.av1_preferred)
             && matches!(options.transport, Transport::Cloudflare);
         anyhow::ensure!(
             config.codec == madscreen_encode::VideoCodec::H264 || lab_av1,
@@ -401,6 +403,7 @@ impl Live {
                         }
                     },
                     h264_level_idc: config.h264_level,
+                    av1: false,
                 };
                 let publisher = LiveKitPublisher::connect(&publish)?;
                 reportln!(options.ipc;
@@ -440,6 +443,7 @@ impl Live {
                     start_bitrate_bps: options.cf_start_bitrate.map(|mbps| (mbps * 1e6) as u64),
                     audio: options.audio_requested(),
                     lab_av1,
+                    ultra: ultra_active,
                 };
                 if options.cf_profile_level_id.is_none()
                     && let Some(level) = publish.h264_level_idc
@@ -847,6 +851,10 @@ impl Live {
 
     pub fn set_audio_muted(&self, muted: bool) {
         self.audio_gate.set(muted);
+    }
+
+    pub fn set_video_paused(&self, paused: bool) {
+        self.publisher.set_video_paused(paused);
     }
 
     pub fn audio_status(&self) -> Option<(u32, Vec<String>)> {

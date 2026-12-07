@@ -65,12 +65,12 @@ export async function checkMix({ evaluate, send, viewport, output }) {
   // Popover pelo teclado: o controle recebe o foco e as setas andam de 10 em 10.
   await evaluate(`${q(".watch-mix-toggle")}.focus()`);
   await press("Enter", 13);
-  assert.deepEqual(await popover(), { open: true, expanded: "true", slider: true, values: "Bruno 0 · 100 Carol" });
+  assert.deepEqual(await popover(), { open: true, expanded: "true", slider: true, values: "Bruno 0 100 Carol" });
   for (let i = 0; i < 7; i++) await press("ArrowLeft", 37);
   assert.deepEqual(await audio(), [["Bruno", 0.42, false, pct(70)], ["Carol", 0.24, false, pct(30)]], "70 · 30 multiplica o volume individual");
   assert.deepEqual(await evaluate(`[${q(".watch-mix-values")}.textContent, ${q(".watch-mix-slider")}.getAttribute("aria-valuetext"),
     [...document.querySelectorAll(".watch-mix-chip.louder")].map(chip => chip.textContent)]`),
-  ["Bruno 70 · 30 Carol", "Bruno 70 %, Carol 30 %", [pct(70)]]);
+  ["Bruno 70 30 Carol", "Bruno 70 %, Carol 30 %", [pct(70)]]);
   await shot("mistura-1440");
   for (let i = 0; i < 2; i++) await press("ArrowRight", 39);
   assert.deepEqual(await audio(), [["Bruno", 0.3, false, pct(50)], ["Carol", 0.4, false, pct(50)]], "50 · 50");
@@ -104,7 +104,7 @@ export async function checkMix({ evaluate, send, viewport, output }) {
   assert.deepEqual(await audio(), adjusted);
 
   // Destaque, D, seleção, foco e divisor não mexem na mistura nem na mídia.
-  await evaluate(`[...document.querySelectorAll(".watch-layout-actions .btn")].find(button => button.textContent === "Trocar destaque").click()`);
+  await evaluate(`[...document.querySelectorAll(".watch-layout-actions .btn")].find(button => button.textContent === "Destaque").click()`);
   await press("d", 68);
   await evaluate(`${q('[aria-label^="Selecionar Tela 1"]')}.click(); ${q(".watch-divider")}.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     ${slots}[1].querySelector(".volume").focus(); true`);
@@ -147,11 +147,11 @@ export async function checkMix({ evaluate, send, viewport, output }) {
     rows: [...dialog.querySelectorAll(".watch-limit-row")].map(row => [row.querySelector("b").textContent, row.querySelector("button").getAttribute("aria-label")]),
     focus: document.activeElement.textContent }; })()`), {
     title: "Você já assiste 2 lives", text: "Feche uma para abrir a de Davi. O limite existe para não pesar no seu computador.",
-    rows: [["Bruno · Neon Run — capítulo 4", "Trocar Bruno por Davi"], ["Carol · Vale Antigo", "Trocar Carol por Davi"]], focus: "Cancelar",
+    rows: [["Bruno, Neon Run", "Trocar Bruno por Davi"], ["Carol, Vale Antigo", "Trocar Carol por Davi"]], focus: "Cancelar",
   });
   await shot("limite-1440");
   await press("Enter", 13);
-  const kept = { page: "watch", starts: daviStarts, live: ["bruno", "carol"], focus: "Tela 2 · Carol" };
+  const kept = { page: "watch", starts: daviStarts, live: ["bruno", "carol"], focus: "Tela 2, Carol" };
   // O evento close do <dialog> chega numa tarefa seguinte.
   const state = async () => {
     await until(`!${q("dialog.watch-limit")}`, "diálogo fechado");
@@ -170,7 +170,7 @@ export async function checkMix({ evaluate, send, viewport, output }) {
   await evaluate(`${q('[aria-label="Trocar Carol por Davi"]')}.click()`);
   await tracks("davi", false);
   await until(`${slots}.length === 2 && ${slots}[1].querySelector(".watch-panel").dataset.state === "playing"`, "Davi tocando");
-  assert.deepEqual(await state(), { page: "watch", starts: daviStarts + 1, live: ["bruno", "davi"], focus: "Tela 2 · Davi" }, "Duas conexões, nunca três, foco na live nova");
+  assert.deepEqual(await state(), { page: "watch", starts: daviStarts + 1, live: ["bruno", "davi"], focus: "Tela 2, Davi" }, "Duas conexões, nunca três, foco na live nova");
   assert.equal(await evaluate("window.watch.starts('bruno')"), brunoStarts);
   assert.deepEqual(await audio(), [["Bruno", 0, true, "Ouvir esta"], ["Davi", 0.8, true, "Sem áudio"]], "Live sem áudio");
   assert.deepEqual(await evaluate(`[${slots}[1].querySelector(".watch-mix-chip").disabled, ${slots}[1].querySelector(".watch-mix-chip").ariaLabel,
@@ -181,7 +181,7 @@ export async function checkMix({ evaluate, send, viewport, output }) {
   await press("s", 83);
 
   // Fechar a que tinha o som devolve à restante o volume individual, sem gravar a mistura.
-  await evaluate(`${slots}[1].querySelector(".player-top > .btn:last-child").click()`);
+  await evaluate(`${slots}[1].querySelector(".watch-leave").click()`);
   await until(`!!${q(".watch-layout.watch-immersive")}`, "volta a uma live");
   assert.deepEqual(await audio(), [["Bruno", 0.6, false, null]], "Volume individual de volta");
   assert.equal(await evaluate(`JSON.parse(localStorage.getItem("ms.audio.viewer.bruno")).volume`), 0.6, "A mistura não altera a preferência gravada");
@@ -206,7 +206,7 @@ export async function checkMix({ evaluate, send, viewport, output }) {
         const clipped = [...document.querySelectorAll(".watch-mix *")].filter(node => !node.matches("svg *") && box(node).width > 0
           && (box(node).left < pop.left - 1 || box(node).right > pop.right + 1)).map(node => node.className || node.tagName);
         resolve({ inside: pop.left >= 0 && pop.top >= 0 && pop.right <= innerWidth && pop.bottom <= innerHeight, clipped,
-          chips: [...document.querySelectorAll(".watch-view .watch-mix-chip")].every(chip => { const r = box(chip), stage = box(chip.closest(".stage")); return r.width > 0 && r.right <= stage.right && r.left >= stage.left; }) });
+          chips: [...document.querySelectorAll(".watch-view .watch-mix-chip")].every(chip => { const r = box(chip), host = box(chip.closest(".watch-slot")); return r.width > 0 && r.right <= host.right && r.left >= host.left; }) });
       }))`);
       assert.ok(frame.inside && !frame.clipped.length && frame.chips, `${label} ${width}: ${JSON.stringify(frame)}`);
       layouts.push({ width, height, theme: label, ...frame });
@@ -237,9 +237,9 @@ export async function checkMix({ evaluate, send, viewport, output }) {
     return evaluate(`[${focus}, window.watch.starts("davi")]`);
   };
   const webStarts = await evaluate("window.watch.starts('davi')");
-  assert.deepEqual(await webLimit("Enter"), ["Tela 2 · Carol", webStarts], "Web: Cancelar devolve o foco à tela selecionada");
-  assert.deepEqual(await webLimit("Escape"), ["Tela 2 · Carol", webStarts], "Web: Esc devolve o foco à tela selecionada");
-  assert.deepEqual(await webLimit(null), ["Tela 2 · Davi", webStarts + 1], "Web: Trocar deixa o foco na live nova");
+  assert.deepEqual(await webLimit("Enter"), ["Tela 2, Carol", webStarts], "Web: Cancelar devolve o foco à tela selecionada");
+  assert.deepEqual(await webLimit("Escape"), ["Tela 2, Carol", webStarts], "Web: Esc devolve o foco à tela selecionada");
+  assert.deepEqual(await webLimit(null), ["Tela 2, Davi", webStarts + 1], "Web: Trocar deixa o foco na live nova");
   await evaluate("window.watch.dispose(); document.getElementById('app-browser-qa').disabled = false; document.getElementById('web-browser-qa').disabled = true; true");
 
   return { layouts, checks: [

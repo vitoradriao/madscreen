@@ -1,6 +1,25 @@
 //! Publicador H.264 Annex B no Cloudflare Realtime SFU, via Worker e libwebrtc direto.
 //! Nenhum frame cru é criado: a fonte e o sender usam o caminho PreEncoded.
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShareStart<'a> {
+    expected_provider: &'static str,
+    offer: &'a str,
+    mid: &'a str,
+    track_name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_mid: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    direct_session_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    ultra: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    av1: bool,
+}
+
 #[cfg(test)]
 mod codec_tests;
 mod config;
@@ -396,30 +415,19 @@ impl Session {
         let mid = transceiver
             .mid()
             .ok_or(Error::WebRtc("MID ausente após oferta local"))?;
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Start<'a> {
-            expected_provider: &'static str,
-            offer: &'a str,
-            mid: &'a str,
-            track_name: &'a str,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            audio_mid: Option<&'a str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            channel_id: Option<&'a str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            direct_session_id: Option<&'a str>,
-        }
+
         let audio_mid = audio_transceiver.as_ref().and_then(|t| t.mid());
         let started: StartResponse = worker
             .request(
                 Method::POST,
                 "/api/share/start",
-                &Start {
+                &ShareStart {
                     expected_provider: "cloudflare",
                     offer: &offer_sdp,
                     mid: &mid,
                     track_name: &config.track_name,
+                    ultra: config.ultra,
+                    av1: config.lab_av1,
                     audio_mid: audio_mid.as_deref(),
                     channel_id: config.channel_id.as_deref(),
                     direct_session_id: config.direct_session_id.as_deref(),
@@ -956,4 +964,36 @@ async fn supervise(
     lock(&shared.media).session = None;
     session.pc.close();
     worker.stop(session.generation).await;
+}
+
+#[cfg(test)]
+mod ultra_serialization_tests {
+    use super::ShareStart;
+
+    #[test]
+    fn ultra_only_serializes_when_active() -> Result<(), serde_json::Error> {
+        for (ultra, av1) in [(false, false), (true, false), (false, true), (true, true)] {
+            let body = ShareStart {
+                expected_provider: "cloudflare",
+                offer: "offer",
+                mid: "0",
+                track_name: "video",
+                audio_mid: None,
+                channel_id: None,
+                direct_session_id: None,
+                ultra,
+                av1,
+            };
+            let json = serde_json::to_value(body)?;
+            assert_eq!(
+                json.get("ultra"),
+                ultra.then_some(&serde_json::Value::Bool(true))
+            );
+            assert_eq!(
+                json.get("av1"),
+                av1.then_some(&serde_json::Value::Bool(true))
+            );
+        }
+        Ok(())
+    }
 }

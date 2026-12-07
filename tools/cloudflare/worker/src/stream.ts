@@ -25,6 +25,10 @@ interface Publisher extends Allocation {
   title: string | null;
   /** A transmissão publica também a faixa de áudio (`audio`). Ausente em estados antigos = sem áudio. */
   audio?: boolean;
+  /** A imagem da transmissão está pausada pelo publicador. Ausente em estados antigos = ativa (`false`). */
+  videoPaused?: boolean;
+  ultra?: boolean;
+  av1?: boolean;
   /** Um espectador pediu quadro-chave; o publicador lê no próximo heartbeat. */
   keyframe: boolean;
 }
@@ -70,6 +74,7 @@ export class StreamDO extends DurableObject<Env> {
   private roomQueue: Promise<void> = Promise.resolve();
   private readonly sessionQueues = new Map<string, Promise<void>>();
   private readonly providers = new Map<ProviderId, SfuProvider>();
+  private privacySeq = 0;
 
   private sfu(allocation?: Pick<Allocation, "provider">): SfuProvider {
     const id = allocation ? allocationProvider(allocation) : activeProvider(this.env);
@@ -158,6 +163,9 @@ export class StreamDO extends DurableObject<Env> {
       viewers: this.state.viewers.length,
       trackName: this.state.publisher?.trackName ?? null,
       audio: this.state.publisher?.audio === true,
+      videoPaused: this.state.publisher?.videoPaused === true,
+      ultra: this.state.publisher?.ultra === true,
+      av1: this.state.publisher?.av1 === true,
     };
   }
 
@@ -170,7 +178,7 @@ export class StreamDO extends DurableObject<Env> {
           publisher ? allocationProvider(publisher) : null, publisher ? this.state.viewers.length : 0);
       }
       const accepted = await this.env.HUB.get(this.env.HUB.idFromName("hub")).setLive(owner,
-        publisher ? { since: publisher.since, viewers: this.state.viewers.length, title: publisher.title, ...(publisher.destination ? { destination: publisher.destination } : publisher.channelId ? { channelId: publisher.channelId } : {}) } : null);
+        publisher ? { since: publisher.since, viewers: this.state.viewers.length, viewerUids: [...new Set(this.state.viewers.map(viewer => viewer.uid))], title: publisher.title, ...(publisher.destination ? { destination: publisher.destination } : publisher.channelId ? { channelId: publisher.channelId } : {}) } : null);
       if (!accepted && this.state.publisher) await this.retirePublisher(owner);
     } catch {
       // O Hub é consistente depois: o próximo evento corrige.
@@ -320,11 +328,26 @@ export class StreamDO extends DurableObject<Env> {
       case "POST /api/share/heartbeat": {
         this.requireOwner(caller);
         const publisher = this.currentPublisher(body);
+        if (body.videoPaused !== undefined && typeof body.videoPaused !== "boolean") invalidBody();
+        const requestedGeneration = publisher.generation;
         await this.env.HUB.get(this.env.HUB.idFromName("hub")).resolvePublished(caller.uid, publisher.destination ?? publisher.channelId);
+        if (this.state.generation !== requestedGeneration || this.state.publisher !== publisher) {
+          throw new ApiError(409, "geracao_antiga", "A publicação já foi substituída ou encerrada.");
+        }
         publisher.lastHeartbeat = Date.now();
         const keyframe = publisher.keyframe;
         publisher.keyframe = false;
+        const nextVideoPaused = typeof body.videoPaused === "boolean" ? body.videoPaused : undefined;
+        const changed = nextVideoPaused !== undefined && nextVideoPaused !== (publisher.videoPaused === true);
+        let privacySeq = 0;
+        if (nextVideoPaused !== undefined) {
+          publisher.videoPaused = nextVideoPaused;
+          if (changed) privacySeq = ++this.privacySeq;
+        }
         await this.save();
+        if (changed && privacySeq === this.privacySeq && this.state.generation === requestedGeneration && this.state.publisher === publisher) {
+          this.broadcast({ type: "video-privacy", generation: requestedGeneration, videoPaused: nextVideoPaused });
+        }
         return json({ ok: true, viewers: this.state.viewers.length, generation: this.state.generation, keyframe });
       }
       case "POST /api/share/stop":
@@ -531,7 +554,7 @@ export class StreamDO extends DurableObject<Env> {
       this.state.publisher = {
         provider, sessionId, mids: result.tracks.map((track) => track.mid), uid: caller.uid, name: caller.name,
         trackName: "screen", destination: target.destination, ...(target.destination.kind === "channel" ? { channelId: target.destination.channelId } : {}), generation: this.state.generation, lastHeartbeat: Date.now(),
-        since: Math.floor(Date.now() / 1000), title, keyframe: false, audio: audioMid !== undefined,
+        since: Math.floor(Date.now() / 1000), title, keyframe: false, audio: audioMid !== undefined, videoPaused: false, ultra: body.ultra === true, av1: body.av1 === true,
       };
       this.state.pending = this.state.pending.filter((item) => item.sessionId !== sessionId);
       await this.save();
@@ -596,7 +619,7 @@ export class StreamDO extends DurableObject<Env> {
       await this.save();
       this.broadcast({ type: "viewer_joined", viewerId, uid: caller.uid, name: caller.name, viewers: this.state.viewers.length }, "host");
       await this.syncHub(caller.owner);
-      return json({ provider, viewerId, layers: ["h"], ...(result.signaling === "sdp" ? { offer: result.sdp } : { livekit: result }), generation: this.state.generation, trackName: "screen", publisherName: publisher.name, audio: withAudio });
+      return json({ provider, viewerId, layers: ["h"], ...(result.signaling === "sdp" ? { offer: result.sdp } : { livekit: result }), generation: this.state.generation, trackName: "screen", publisherName: publisher.name, audio: withAudio, ultra: publisher.ultra === true, av1: publisher.av1 === true });
     } catch (error) {
       void this.cleanPending();
       throw error;

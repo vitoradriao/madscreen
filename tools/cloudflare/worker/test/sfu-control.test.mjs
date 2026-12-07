@@ -166,7 +166,7 @@ test("admin exige conta autorizada; modo manual e alertas persistem sem expor le
     const ctx={storage,setWebSocketAutoResponse(){},getWebSockets:()=>[],blockConcurrencyWhile:fn=>{const pending=fn();tasks.push(pending);return pending;}};
     const hub=new HubDO(ctx,env);hub.sfuControl=control;
     env.HUB={idFromName:value=>value,get:()=>hub};
-    const registered=await hub.register("local","adminuser",null);
+    const registered=await hub.register("local","adminuser",null,undefined,"senha-forte-1");
     const uid=registered.uid;
     await assert.rejects(hub.sfuAdmin(uid),error=>error.code==="sem_permissao");
     await assert.rejects(hub.sfuAdmin("nonexistent"),error=>error.code==="sessao_invalida");
@@ -196,4 +196,41 @@ test("admin exige conta autorizada; modo manual e alertas persistem sem expor le
     assert.equal(await hub.selectSfu(),"cloudflare");
     assert.equal(control.status().mode,"cloudflare");
   });
+});
+
+test("uso informa updatedAt após lease com espectadores e regions reflete o env", async () => {
+  await fixture(async ({ control, advance }) => {
+    assert.equal(control.status().usage.updatedAt, null);
+    assert.deepEqual(control.status().regions, { cloudflare: null, livekit: null });
+    control.noteUsage("owner", 1, "cloudflare", 1);
+    advance(500);
+    assert.equal(control.status().usage.updatedAt, Date.now());
+  });
+  await fixture(async ({ control }) => {
+    assert.deepEqual(control.status().regions, { cloudflare: "São Paulo", livekit: "Virginia" });
+  }, { CF_REGION_LABEL: "São Paulo", LIVEKIT_REGION_LABEL: "Virginia" });
+});
+
+test("sonda do TURN reporta unconfigured, healthy, degraded e down sem afetar o provedor SFU", async () => {
+  await fixture(async ({ control }) => {
+    await control.check();
+    assert.deepEqual(control.status().turn, { status: "unconfigured", latencyMs: null });
+  });
+  await fixture(async ({ sql, env, probe, advance }) => {
+    let mode = "ok";
+    const turnProbe = async () => {
+      advance(18);
+      if (mode === "fail") throw Error("turn-timeout");
+      return { iceServers: [{ urls: ["stun:stun.example:3478", "turns:turn.example:5349"] }] };
+    };
+    const control = new SfuControl(sql, env, probe, turnProbe);
+    await control.check();
+    assert.deepEqual(control.status().turn, { status: "healthy", latencyMs: 18 });
+    mode = "fail";
+    advance(30000); await control.check();
+    assert.deepEqual(control.status().turn, { status: "degraded", latencyMs: 18 });
+    advance(30000); await control.check();
+    assert.deepEqual(control.status().turn, { status: "down", latencyMs: 18 });
+    assert.equal(await control.select(), "cloudflare");
+  }, { TURN_KEY_ID: "turn-id", TURN_KEY_API_TOKEN: "turn-secret" });
 });

@@ -4,7 +4,7 @@ import "./styles.css";
 import "@shared/redesign.css";
 import { initializeTheme } from "@shared/theme";
 import { ApiFailure, clearInvite, pendingInvite, rememberInvite, type FriendView, type Snapshot } from "@shared/client";
-import { getState, onShareState, stopShare, type ShareState, type TrayViewers } from "./api";
+import { getState, onShareState, stopShare, requestEnd, type ShareState, type TrayViewers } from "./api";
 import { banner, el, type View } from "./dom";
 import { client } from "./session";
 import { createServers } from "@shared/servers-ui";
@@ -72,6 +72,7 @@ async function showShell(): Promise<void> {
   };
   const share = createShareView({
     onBack: () => select("servers"), onOpen: () => select("share"),
+    onWatch: friend => { select("watch"); watch.watch(friend); },
     onViewers(summary) {
       if (!summary && !trayViewers) return;
       trayViewers = summary;
@@ -82,14 +83,14 @@ async function showShell(): Promise<void> {
     select("servers");
     if (destination) servers.select(destination);
     servers.focusWatchReturn(friendId);
-  });
+  }, () => servers.show());
   const servers = createServers(client, {
     onSettings: () => select("settings"),
     onOpenDirectory: () => select("servers"),
-    onOpenWatch: () => select("watch"),
     onOpenShare: () => select("share"),
     watchLabel: username => watch.panel.actionLabel(username),
     watchCount: () => watch.panel.count,
+    watchingName: () => watch.panel.watchingName,
     onWatch: (friend: FriendView, alongside) => {
       if (!alongside) select("watch");
       watch.watch(friend);
@@ -98,11 +99,11 @@ async function showShell(): Promise<void> {
     },
     onDirectShare: friend => { select("share"); share.startWithFriend(friend); },
     onShare: target => share.startInChannel(target),
-    onSnapshot: next => { receivedSnapshot = true; updateDirectory(next); },
+    onSnapshot: next => { receivedSnapshot = true; const loading = (client as { channelLoading?: boolean }).channelLoading === true; if (loading) servers.showChannelLoading(next); else updateDirectory(next); },
     onShareControl: action => {
       if (action !== "stop") { share.togglePrivacy(action === "pause"); return; }
       // Mesma parada da página Minha transmissão; se o engine recusar, a página mostra o motivo.
-      void stopShare().catch(error => { select("share"); content.prepend(banner("error", error instanceof Error ? error.message : "Não foi possível parar a transmissão.")); });
+      void requestEnd().catch(error => { select("share"); content.prepend(banner("error", error instanceof Error ? error.message : "Não foi possível parar a transmissão.")); });
     },
   });
   let signingOut: Promise<void> | null = null;
@@ -119,7 +120,7 @@ async function showShell(): Promise<void> {
     return signingOut;
   };
   const updateNotice = createUpdateNotice(updates);
-  const settings = createSettingsView(signOut, updates);
+  const settings = createSettingsView(signOut, updates, () => select("servers"));
 
   const tabs: { id: string; view: View }[] = [
     { id: "servers", view: servers },
@@ -193,7 +194,7 @@ async function showShell(): Promise<void> {
   void client.servers().then(next => { if (!receivedSnapshot) updateDirectory(next); }).catch(error => { if (!disposed && !receivedSnapshot) servers.showError(error); });
   void processInvite();
   hub = client.connectHub({
-    onSnapshot(next: Snapshot) { receivedSnapshot = true; updateDirectory(next); },
+    onSnapshot(next: Snapshot) { receivedSnapshot = true; const loading = (client as { channelLoading?: boolean }).channelLoading === true; if (loading) servers.showChannelLoading(next); else updateDirectory(next); },
     onState: connected => { if (!disposed) servers.setConnected(connected); },
     onAuthLost: () => {
       if (disposed) return;
@@ -212,9 +213,11 @@ async function showShell(): Promise<void> {
     if (disposed) return;
     sharing = state.phase !== "idle";
     share.update(state);
+    const preview = state.preview_jpeg_base64 ? ((state.preview_jpeg_base64.startsWith("data:") || state.preview_jpeg_base64.startsWith("/")) ? state.preview_jpeg_base64 : `data:image/jpeg;base64,${state.preview_jpeg_base64}`) : null;
     servers.setSharing(state.phase !== "idle", {
       paused: state.privacy_video === "paused", muted: state.audio_muted === true,
       audio: !!state.audio_active, privacy: state.privacy_supported === true && !state.privacy_pending,
+      preview, detectedGame: state.detected_game ?? null,
     });
     updateNotice.setLive(sharing);
     updates.setLive(sharing);

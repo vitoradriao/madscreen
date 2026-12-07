@@ -90,10 +90,8 @@ Tauri (WebView2 + Rust)  ──stdin JSON──►  madscreen-encode-test --ipc 
   que confere a participação no servidor. **Transmitir aqui** seleciona o canal sem redigitar dados.
 - O instalador 0.1.1 registra `madscreen://invite/CODIGO` para contas novas e para o app já aberto.
   O código atravessa o login e seleciona o servidor/canal após o resgate. Não há token no deep link.
-- Visual: grafite e branco, tokens em `viewer/shared/tokens.css`, OpenAI Sans em toda a
-  interface (incluindo diagnósticos), pesos 400/500/600/700 carregados do CDN oficial
-  `cdn.openai.com`. Sem conexão, usa a fonte de sistema de reserva. Não há cópia
-  redistribuída da OpenAI Sans no pacote. Elementos nativos do Windows usam a fonte do sistema.
+- Visual: grafite e branco, tokens em `viewer/shared/tokens.css` e fontes Geist locais.
+  Elementos nativos do Windows usam Segoe UI do sistema.
 - Marca “m.” substitui a TV no cabeçalho/login e nos ícones do app, barra de tarefas
   e bandeja. `tools/ui/generate-brand.mjs` gera SVG/PNG/ICO multirresolução/ICNS a
   partir do mesmo desenho de `viewer/shared/icons.ts` (Chrome e Python/Pillow).

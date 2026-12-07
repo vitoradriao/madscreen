@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { build } from "esbuild";
-import { createHmac } from "node:crypto";
+import { createHmac, createHash } from "node:crypto";
 
 // Usa SQLite real e os handlers reais; apenas o runtime DO/SFU é substituído no teste local.
 const bundle = await build({ stdin: { contents: 'export { HubDO, default as worker } from "./src/index.ts"; export { signSession } from "./src/auth.ts";', resolveDir: process.cwd() }, bundle: true, write: false, format: "esm", platform: "node", plugins: [{ name: "do-runtime", setup(builder) {
@@ -91,6 +91,15 @@ async function api(fixture, uid, method, path, body) {
   return worker.fetch(new Request(`https://fixture.example${path}`, { method, headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), fixture.env);
 }
 
+test("upload probe exige tamanho declarado dentro do limite", async () => {
+  const url = "https://fixture.example/api/upload-probe";
+  assert.equal((await worker.fetch(new Request(url, { method: "POST" }), {})).status, 411);
+  assert.equal((await worker.fetch(new Request(url, { method: "POST", headers: { "content-length": "5000000" } }), {})).status, 413);
+  assert.equal((await worker.fetch(new Request(url, { method: "POST", headers: { "content-length": "1" }, body: new Uint8Array(4 * 1024 * 1024 + 1) }), {})).status, 413);
+  const valid = await worker.fetch(new Request(url, { method: "POST", headers: { "content-length": "2" }, body: "ok" }), {});
+  assert.deepEqual(await valid.json(), { ok: true, bytes: 2 });
+});
+
 test("migração mantém contas, usos dos convites e círculos privados de amizade", async () => {
   const f = database();
   f.db.exec(`CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT,display TEXT,avatar TEXT,recovery_hash TEXT,created_at INTEGER,last_seen INTEGER);
@@ -130,7 +139,7 @@ test("convite entra no canal, é idempotente e preserva identidade OAuth", async
   await hub.redeemInvite(bob, "local", invitation.code);
   assert.equal(f.db.prepare("SELECT uses FROM invites WHERE code=?").get(invitation.code).uses, 1);
   const guestInvite = await hub.createInvite(alice, destination.serverId, destination.channelId);
-  const registered = await hub.register("local", "guest", guestInvite.code);
+  const registered = await hub.register("local", "guest", guestInvite.code, undefined, "senha-forte-1");
   assert.equal((await hub.directorySnapshot(registered.uid)).servers[0].id, destination.serverId);
   const exhausted = await hub.createInvite(alice, destination.serverId, destination.channelId);
   f.db.prepare("UPDATE invites SET uses=max_uses WHERE code=?").run(exhausted.code);
@@ -181,12 +190,36 @@ test("permissões, publicação, isolamento e revogação usam o servidor do can
   f.db.close();
 });
 
+test("presença de espectador aparece apenas no servidor da live e some ao sair", async () => {
+  const f = database(); const hub = f.open();
+  try {
+    const alice = await oauth(hub, "presence_alice"), bob = await oauth(hub, "presence_bob");
+    const d = (await hub.changeDirectory(alice, "create", "", "Primeiro")).snapshot.destination;
+    const invite = await hub.createInvite(alice, d.serverId, d.channelId);
+    await hub.redeemInvite(bob, "local", invite.code);
+    const other = (await hub.changeDirectory(alice, "create", "", "Outro")).snapshot.destination;
+    const otherInvite = await hub.createInvite(alice, other.serverId, other.channelId);
+    await hub.redeemInvite(bob, "local", otherInvite.code);
+    const activity = async server => (await hub.directorySnapshot(alice)).servers.find(item => item.id === server).members.find(member => member.id === bob).watching;
+    await hub.setLive(alice, { channelId: d.channelId, since: 1, viewers: 1, viewerUids: [bob], title: null });
+    assert.equal(await activity(d.serverId), "presence_alice");
+    assert.equal(await activity(other.serverId), null);
+    f.db.exec("CREATE TRIGGER reject_watcher BEFORE INSERT ON live_watchers BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
+    await assert.rejects(hub.setLive(alice, { channelId: d.channelId, since: 2, viewers: 2, viewerUids: [bob], title: "new" }), /fixture failure/);
+    assert.equal(await activity(d.serverId), "presence_alice");
+    assert.equal(f.db.prepare("SELECT title FROM live WHERE user_id = ?").get(alice).title, null);
+    f.db.exec("DROP TRIGGER reject_watcher");
+    await hub.setLive(alice, { channelId: d.channelId, since: 1, viewers: 0, viewerUids: [], title: null });
+    assert.equal(await activity(d.serverId), null);
+  } finally { f.db.close(); }
+});
+
 
 test("logout revoga token copiado e descendente renovado, preserva outra sessao e persiste no reinicio", async () => {
   const f = database();
   try {
     const hub = f.open();
-    const { uid } = await hub.register("127.0.0.1", "revocation_fixture", "");
+    const { uid } = await hub.register("127.0.0.1", "revocation_fixture", "", undefined, "senha-forte-1");
     const first = await signSession(uid, f.env.SESSION_SECRET);
     const oldIat = Math.floor(Date.now()/1000)-31*86400;
     const old = await signSession(uid, f.env.SESSION_SECRET, oldIat);
@@ -231,7 +264,7 @@ test("expulsao exige administrador, preserva dono e revoga o alvo correto sem ap
 test("token legado sem j migra sua linhagem na renovacao e logout invalida as duas versoes", async () => {
   const f=database();const hub=f.open();
   try {
-    const {uid}=await hub.register("127.0.0.1","legacy_revocation","");
+    const {uid}=await hub.register("127.0.0.1","legacy_revocation","",undefined,"senha-forte-1");
     const now=Math.floor(Date.now()/1000),iat=now-31*86400;
     const encoded=Buffer.from(JSON.stringify({v:1,u:uid,iat,exp:iat+90*86400})).toString("base64url");
     const legacy=encoded+"."+createHmac("sha256",f.env.SESSION_SECRET).update(encoded).digest("base64url");
@@ -244,35 +277,72 @@ test("token legado sem j migra sua linhagem na renovacao e logout invalida as du
   } finally {f.db.close();}
 });
 
-test("troca da chave de recuperacao invalida a antiga e nao vale para conta OAuth", async () => {
+test("limite de login por nome vale para conta existente e ausente com IPs distintos", async () => {
   const f = database();
   try {
     const hub = f.open();
-    const { uid, recoveryKey } = await hub.register("127.0.0.1", "rotation_fixture", "");
-    const { token } = await signSession(uid, f.env.SESSION_SECRET);
-    const call = (method, path) => worker.fetch(new Request(`https://worker.example.com${path}`, { method, headers: { Authorization: `Bearer ${token}` } }), f.env);
-    assert.deepEqual((await (await call("GET", "/api/me")).json()).account, { recoveryKey: true });
-    const older = (await signSession(uid, f.env.SESSION_SECRET, Math.floor(Date.now() / 1000) - 10)).token;
-    const closes = [];
-    f.sockets.push({ tag: `u:${uid}`, close: (code, reason) => closes.push([code, reason]) }, { tag: "u:outro", close: () => closes.push("indevido") });
-    const rotated = await call("POST", "/api/me/recovery-key");
-    assert.equal(rotated.status, 200);
-    assert.deepEqual(closes, [[4001, "sessao encerrada"]]);
-    const { recoveryKey: next, token: renewed } = await rotated.json();
-    assert.equal((await worker.fetch(new Request("https://worker.example.com/api/me", { headers: { Authorization: `Bearer ${older}` } }), f.env)).status, 401);
-    assert.equal((await worker.fetch(new Request("https://worker.example.com/api/me", { headers: { Authorization: `Bearer ${renewed}` } }), f.env)).status, 200);
-    assert.match(next, /^[A-Z0-9]{5}(-[A-Z0-9]{5}){3}$/);
-    assert.notEqual(next, recoveryKey);
-    await assert.rejects(hub.login("127.0.0.1", "rotation_fixture", recoveryKey), failure("credenciais_invalidas"));
-    assert.equal((await hub.login("127.0.0.1", "rotation_fixture", next)).uid, uid);
-    const discord = await oauth(hub, "rotation_discord");
-    const oauthToken = (await signSession(discord, f.env.SESSION_SECRET)).token;
-    const oauthCall = (method, path) => worker.fetch(new Request(`https://worker.example.com${path}`, { method, headers: { Authorization: `Bearer ${oauthToken}` } }), f.env);
-    assert.deepEqual((await (await oauthCall("GET", "/api/me")).json()).account, { recoveryKey: false });
-    assert.equal((await oauthCall("POST", "/api/me/recovery-key")).status, 409);
+    await hub.register("register", "limited_user", "", undefined, "senha-forte-1");
+    for (const name of ["limited_user", "nonexistent_user"]) {
+      for (let n = 1; n <= 10; n++) {
+        await assert.rejects(hub.login(`10.0.0.${n}`, name, "senha-errada"), failure("credenciais_invalidas"));
+      }
+      await assert.rejects(hub.login("10.0.0.11", name.toUpperCase(), "senha-errada"), failure("limite_requisicoes"));
+    }
   } finally { f.db.close(); }
 });
 
+test("cadastro e login HTTP preservam senha com espaços e acentos", async () => {
+  const f = database();
+  try {
+    f.open();
+    const post = (path, body) => worker.fetch(new Request(`https://worker.example.com${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }), f.env);
+    const weak = await post("/auth/register", { username: "web_user", password: "1234567" });
+    assert.equal(weak.status, 400);
+    assert.equal((await weak.json()).error, "senha_invalida");
+    const password = " senha á forte ";
+    const registered = await post("/auth/register", { username: "web_user", password });
+    assert.equal(registered.status, 200);
+    const body = await registered.json();
+    assert.equal(typeof body.token, "string");
+    assert.equal("recoveryKey" in body, false);
+    assert.equal((await post("/auth/login", { username: "web_user", password })).status, 200);
+    assert.equal((await post("/auth/login", { username: "web_user", password: password.trim() })).status, 401);
+    const uid = f.db.prepare("SELECT id FROM users WHERE username = ?").get("web_user").id;
+    f.db.prepare("UPDATE users SET recovery_hash = ? WHERE id = ?").run(createHash("sha256").update("AAAAABBBBBCCCCCDDDDD").digest("hex"), uid);
+    assert.equal((await post("/auth/login", { username: "web_user", recoveryKey: "AAAAA-BBBBB-CCCCC-DDDDD" })).status, 200);
+  } finally { f.db.close(); }
+});
+
+test("senha, troca de sessão, OAuth e chave legada", async () => {
+  const f = database();
+  try {
+    const hub = f.open();
+    await assert.rejects(hub.register("short", "short_fixture", "", undefined, "1234567"), failure("senha_invalida"));
+    const { uid } = await hub.register("127.0.0.1", "rotation_fixture", "", undefined, "senha-forte-1");
+    const { token } = await signSession(uid, f.env.SESSION_SECRET);
+    const call = (method, path, body, auth = token) => worker.fetch(new Request(`https://worker.example.com${path}`, { method, headers: { Authorization: `Bearer ${auth}`, ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) }), f.env);
+    assert.deepEqual((await (await call("GET", "/api/me")).json()).account, { password: true, provider: null });
+    assert.equal((await call("POST", "/api/me/password", { current: "incorreta", password: "senha-forte-2" })).status, 401);
+    const older = (await signSession(uid, f.env.SESSION_SECRET, Math.floor(Date.now() / 1000) - 10)).token;
+    const closes = [];
+    f.sockets.push({ tag: `u:${uid}`, close: (code, reason) => closes.push([code, reason]) }, { tag: "u:outro", close: () => closes.push("indevido") });
+    const rotated = await call("POST", "/api/me/password", { current: "senha-forte-1", password: "senha-forte-2" });
+    assert.equal(rotated.status, 200);
+    assert.deepEqual(closes, [[4001, "sessao encerrada"]]);
+    const { token: renewed } = await rotated.json();
+    assert.equal((await call("GET", "/api/me", undefined, older)).status, 401);
+    assert.equal((await call("GET", "/api/me", undefined, renewed)).status, 200);
+    await assert.rejects(hub.login("127.0.0.1", "rotation_fixture", "senha-forte-1"), failure("credenciais_invalidas"));
+    assert.equal((await hub.login("127.0.0.1", "rotation_fixture", "senha-forte-2")).uid, uid);
+    const discord = await oauth(hub, "rotation_discord");
+    const oauthToken = (await signSession(discord, f.env.SESSION_SECRET)).token;
+    assert.deepEqual((await (await call("GET", "/api/me", undefined, oauthToken)).json()).account, { password: false, provider: "discord" });
+    assert.equal((await call("POST", "/api/me/password", { current: "x", password: "senha-forte-2" }, oauthToken)).status, 409);
+    const legacyHash = createHash("sha256").update("AAAAABBBBBCCCCCDDDDD").digest("hex");
+    f.db.prepare("UPDATE users SET recovery_hash = ? WHERE id = ?").run(legacyHash, uid);
+    assert.equal((await hub.login("legacy", "rotation_fixture", "AAAAA-BBBBB-CCCCC-DDDDD")).uid, uid);
+  } finally { f.db.close(); }
+});
 
 function online(f, uid) {
   const socket = { tag: `u:${uid}`, readyState: 1, send() {}, close() { this.readyState = 3; } };
@@ -288,7 +358,7 @@ test("convite pessoal: cadastro sem servidor, concorrência, repetição e rela�
     assert.equal(invite.maxUses, 1); assert.equal(invite.kind, "personal");
     const preview = await hub.previewInvite("preview", invite.code);
     assert.equal(preview.server, undefined); assert.equal(preview.kind, "personal");
-    const results = await Promise.allSettled([hub.register("reg-a", "bruno", invite.code), hub.register("reg-b", "carla", invite.code)]);
+    const results = await Promise.allSettled([hub.register("reg-a", "bruno", invite.code, undefined, "senha-forte-1"), hub.register("reg-b", "carla", invite.code, undefined, "senha-forte-1")]);
     assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
     const bruno = results.find(result => result.status === "fulfilled").value.uid;
     let snapshot = await hub.friends(bruno);
@@ -431,4 +501,271 @@ test("matriz dono/admin/membro, transferência explícita e revogação de convi
     await hub.changeDirectory(admin,"remove",d.serverId);
     assert.equal((await hub.friends(otherAdmin)).servers.length,0);
   }finally{f.db.close();}
+});
+
+test("admin promove membro comum sem poder rebaixar, mexer em admin, no dono ou em si", async () => {
+  const f = database();
+  try {
+    const hub = f.open();
+    const owner = await oauth(hub, "papel_dono"), admin = await oauth(hub, "papel_admin"), member = await oauth(hub, "papel_membro"), otherAdmin = await oauth(hub, "papel_admin2"), outsider = await oauth(hub, "papel_membro2");
+    const d = (await hub.changeDirectory(owner, "create", "", "Papéis")).snapshot.destination;
+    const invite = await hub.createInvite(owner, d.serverId, d.channelId);
+    for (const uid of [admin, member, otherAdmin, outsider]) await hub.redeemInvite(uid, "join", invite.code);
+    await hub.changeDirectory(owner, "role", d.serverId, "admin", admin);
+    await hub.changeDirectory(owner, "role", d.serverId, "admin", otherAdmin);
+    await assert.rejects(hub.changeDirectory(member, "role", d.serverId, "admin", outsider), failure("sem_permissao"));
+    await hub.changeDirectory(admin, "role", d.serverId, "admin", member);
+    assert.equal((await hub.friends(member)).servers.find(server => server.id === d.serverId)?.role, "admin");
+    await assert.rejects(hub.changeDirectory(admin, "role", d.serverId, "member", member), failure("sem_permissao"));
+    await assert.rejects(hub.changeDirectory(admin, "role", d.serverId, "member", otherAdmin), failure("sem_permissao"));
+    await assert.rejects(hub.changeDirectory(admin, "role", d.serverId, "member", admin), failure("sem_permissao"));
+    await assert.rejects(hub.changeDirectory(admin, "role", d.serverId, "member", owner), error => error?.code === "sem_permissao" || error?.code === "dono_servidor");
+    await hub.changeDirectory(owner, "role", d.serverId, "member", otherAdmin);
+    assert.equal((await hub.friends(otherAdmin)).servers.find(server => server.id === d.serverId)?.role, "member");
+  } finally { f.db.close(); }
+});
+
+test("convites ativos do servidor informam quem criou, sem expor dados extras", async () => {
+  const f = database();
+  try {
+    const hub = f.open();
+    const owner = await oauth(hub, "autor_dono"), admin = await oauth(hub, "autor_admin"), member = await oauth(hub, "autor_membro");
+    const d = (await hub.changeDirectory(owner, "create", "", "Squad")).snapshot.destination;
+    const first = await hub.createInvite(owner, d.serverId, d.channelId);
+    for (const uid of [admin, member]) await hub.redeemInvite(uid, "join", first.code);
+    await hub.changeDirectory(owner, "role", d.serverId, "admin", admin);
+    f.db.prepare("UPDATE users SET avatar=? WHERE id=?").run("https://cdn.discordapp.com/avatars/1/a.png", owner);
+    f.db.prepare("UPDATE users SET avatar=? WHERE id=?").run("http://insegura.example/a.png", admin);
+    const byAdmin = await hub.createInvite(admin, d.serverId, d.channelId);
+    const byMember = await hub.createInvite(member, d.serverId, d.channelId);
+    f.db.prepare("INSERT INTO invites (code,user_id,expires,max_uses,uses,server_id,channel_id,kind) VALUES (?,?,?,?,0,?,?,'server')").run("LEGA-CY01", "u_inexistente", 1, 5, d.serverId, d.channelId);
+    const personal = await hub.createInvite(owner, undefined, undefined, "personal");
+    const forAdmin = await (await api(f, admin, "GET", `/api/servers/${d.serverId}/invites`)).json();
+    const forOwner = await hub.listInvites(owner, d.serverId);
+    assert.deepEqual(forAdmin, JSON.parse(JSON.stringify(forOwner)));
+    const byCode = Object.fromEntries(forOwner.map(row => [row.code, row]));
+    assert.deepEqual(Object.keys(byCode[first.code]).sort(), ["code", "creator", "expires", "kind", "max_uses", "revoked", "uses"]);
+    assert.deepEqual(Object.keys(byCode[first.code].creator).sort(), ["avatar", "displayName", "id"]);
+    assert.equal(byCode[first.code].creator.id, owner);
+    assert.equal(byCode[first.code].creator.avatar, "https://cdn.discordapp.com/avatars/1/a.png?size=128");
+    assert.equal(byCode[byAdmin.code].creator.id, admin);
+    assert.equal(byCode[byAdmin.code].creator.avatar, null);
+    assert.equal(byCode[byMember.code].creator.id, member);
+    assert.equal(byCode["LEGA-CY01"].creator, null);
+    assert.equal(byCode["LEGA-CY01"].expires, 1);
+    assert(!byCode[personal.code]);
+    assert.deepEqual(forOwner.map(row => row.expires), [...forOwner.map(row => row.expires)].sort((x, y) => y - x));
+    assert.equal((await api(f, member, "GET", `/api/servers/${d.serverId}/invites`)).status, 403);
+    const own = await hub.listInvites(owner);
+    assert.deepEqual(own.map(row => row.code), [personal.code]);
+    assert(!("creator" in own[0]));
+  } finally { f.db.close(); }
+});
+
+test("prévia de convite de servidor informa membros e lives ativas", async () => {
+  const f = database();
+  try {
+    const hub = f.open();
+    const alice = await oauth(hub, "preview_alice");
+    const made = await hub.changeDirectory(alice, "create", "", "Squad");
+    const d = made.snapshot.destination;
+    const invite = await hub.createInvite(alice, d.serverId, d.channelId);
+    await oauth(hub, "preview_bob", invite.code);
+    await hub.setLive(alice, { channelId: d.channelId, since: 1, viewers: 0, title: "Jogo" });
+    const preview = await hub.previewInvite("preview-counts", invite.code);
+    assert.equal(preview.server.memberCount, 2);
+    assert.equal(preview.server.liveCount, 1);
+  } finally { f.db.close(); }
+});
+
+test("convites de servidor aceitam prazo e limite, mantêm padrões e recusam opções em convite pessoal", async () => {
+  const f = database(), originalNow = Date.now;
+  let time = originalNow(); Date.now = () => time;
+  try {
+    const hub = f.open();
+    const owner = await oauth(hub, "dono_prazo");
+    const bob = await oauth(hub, "bob_prazo");
+    const carol = await oauth(hub, "carol_prazo");
+    const dave = await oauth(hub, "dave_prazo");
+    const made = await hub.changeDirectory(owner, "create", "", "Prazo");
+    const d = made.snapshot.destination;
+    const t0 = Math.floor(time / 1000);
+
+    const defA = await api(f, owner, "POST", "/api/invites", { serverId: d.serverId, channelId: d.channelId });
+    assert.equal(defA.status, 200);
+    const bodyDefA = await defA.json();
+    assert.equal(bodyDefA.maxUses, 5);
+    assert.equal(bodyDefA.expiresAt, t0 + 7 * 86400);
+    await hub.redeemInvite(dave, "join_dave", bodyDefA.code);
+
+    const defB = await api(f, owner, "POST", `/api/servers/${d.serverId}/invites`, { channelId: d.channelId });
+    assert.equal(defB.status, 200);
+    const bodyDefB = await defB.json();
+    assert.equal(bodyDefB.maxUses, 5);
+    assert.equal(bodyDefB.expiresAt, t0 + 7 * 86400);
+
+    const oneUseRes = await api(f, owner, "POST", "/api/invites", { serverId: d.serverId, channelId: d.channelId, expiresInDays: 1, maxUses: 1 });
+    assert.equal(oneUseRes.status, 200);
+    const oneUse = await oneUseRes.json();
+    assert.equal(oneUse.maxUses, 1);
+    assert.equal(oneUse.expiresAt, t0 + 86400);
+    const prevOne = await hub.previewInvite("p1", oneUse.code);
+    assert.equal(prevOne.maxUses, 1);
+    assert.equal(prevOne.expiresAt, t0 + 86400);
+    await hub.redeemInvite(bob, "r1", oneUse.code);
+    await assert.rejects(hub.previewInvite("p2", oneUse.code), failure("convite_esgotado"));
+    await assert.rejects(hub.redeemInvite(carol, "r2", oneUse.code), failure("convite_esgotado"));
+
+    const oneDayRes = await api(f, owner, "POST", `/api/servers/${d.serverId}/invites`, { channelId: d.channelId, expiresInDays: 1, maxUses: 3 });
+    assert.equal(oneDayRes.status, 200);
+    const oneDay = await oneDayRes.json();
+    assert.equal(oneDay.maxUses, 3);
+    assert.equal(oneDay.expiresAt, t0 + 86400);
+
+    const threeDayRes = await api(f, owner, "POST", `/api/servers/${d.serverId}/invites`, { channelId: d.channelId, expiresInDays: 3, maxUses: 2 });
+    assert.equal(threeDayRes.status, 200);
+    const threeDay = await threeDayRes.json();
+    assert.equal(threeDay.maxUses, 2);
+    assert.equal(threeDay.expiresAt, t0 + 3 * 86400);
+
+    const tenRes = await api(f, owner, "POST", `/api/servers/${d.serverId}/invites`, { channelId: d.channelId, maxUses: 10 });
+    assert.equal(tenRes.status, 200);
+    assert.equal((await tenRes.json()).maxUses, 10);
+
+    const badDays = [{ expiresInDays: 0 }, { expiresInDays: 8 }, { expiresInDays: 1.5 }, { expiresInDays: "3" }, { expiresInDays: null }, { expiresInDays: true }];
+    const badUses = [{ maxUses: 0 }, { maxUses: 11 }, { maxUses: 2.5 }, { maxUses: "2" }, { maxUses: null }, { maxUses: false }];
+    for (const bad of badDays) {
+      const r1 = await api(f, owner, "POST", "/api/invites", { serverId: d.serverId, channelId: d.channelId, ...bad });
+      assert.equal(r1.status, 400);
+      assert.equal((await r1.json()).error, "corpo_invalido");
+      const r2 = await api(f, bob, "POST", `/api/servers/${d.serverId}/invites`, { channelId: d.channelId, ...bad });
+      assert.equal(r2.status, 400);
+      assert.equal((await r2.json()).error, "corpo_invalido");
+    }
+    for (const bad of badUses) {
+      const r1 = await api(f, dave, "POST", "/api/invites", { serverId: d.serverId, channelId: d.channelId, ...bad });
+      assert.equal(r1.status, 400);
+      assert.equal((await r1.json()).error, "corpo_invalido");
+      const r2 = await api(f, bob, "POST", `/api/servers/${d.serverId}/invites`, { channelId: d.channelId, ...bad });
+      assert.equal(r2.status, 400);
+      assert.equal((await r2.json()).error, "corpo_invalido");
+    }
+
+    const personalOk = await api(f, owner, "POST", "/api/invites", { kind: "personal" });
+    assert.equal(personalOk.status, 200);
+    const personalBody = await personalOk.json();
+    assert.equal(personalBody.kind, "personal");
+    assert.equal(personalBody.maxUses, 1);
+    assert.equal(personalBody.expiresAt, t0 + 7 * 86400);
+    for (const badPersonal of [{ expiresInDays: 7 }, { maxUses: 1 }, { expiresInDays: 1, maxUses: 5 }]) {
+      const r = await api(f, owner, "POST", "/api/invites", { kind: "personal", ...badPersonal });
+      assert.equal(r.status, 400);
+      assert.equal((await r.json()).error, "corpo_invalido");
+    }
+
+    time += 86400 * 1000;
+    await assert.rejects(hub.previewInvite("exp1", oneDay.code), failure("convite_expirado"));
+    await assert.rejects(hub.redeemInvite(carol, "exp2", oneDay.code), failure("convite_expirado"));
+    assert.equal((await hub.previewInvite("ok3", threeDay.code)).maxUses, 2);
+    time += 2 * 86400 * 1000;
+    await assert.rejects(hub.previewInvite("exp3", threeDay.code), failure("convite_expirado"));
+    await assert.rejects(hub.redeemInvite(carol, "exp4", threeDay.code), failure("convite_expirado"));
+  } finally { Date.now = originalNow; f.db.close(); }
+});
+
+test("desfazer revogação exige token e ator da revogação atual e restaura o mesmo convite", async () => {
+  const f = database(), originalNow = Date.now;
+  let time = originalNow(); Date.now = () => time;
+  try {
+    const hub = f.open();
+    const owner = await oauth(hub, "undo_owner"), admin = await oauth(hub, "undo_admin"), member = await oauth(hub, "undo_member"), guest = await oauth(hub, "undo_guest");
+    const d = (await hub.changeDirectory(owner, "create", "", "Undo")).snapshot.destination;
+    const t0 = Math.floor(time / 1000);
+    const invite = await hub.createInvite(owner, d.serverId, d.channelId);
+    for (const uid of [admin, member]) await hub.redeemInvite(uid, "join", invite.code);
+    await hub.changeDirectory(owner, "role", d.serverId, "admin", admin);
+    const before = f.db.prepare("SELECT expires,max_uses,uses FROM invites WHERE code=?").get(invite.code);
+
+    // DELETE ativo revoga na hora, grava ator e devolve o token de Desfazer.
+    const revoked = await api(f, owner, "DELETE", `/api/invites/${invite.code}`);
+    assert.equal(revoked.status, 200);
+    const revokedBody = await revoked.json();
+    assert.equal(revokedBody.ok, true);
+    assert.equal(typeof revokedBody.undoToken, "string");
+    const stored = f.db.prepare("SELECT revoked,revoke_token,revoked_by FROM invites WHERE code=?").get(invite.code);
+    assert.equal(stored.revoked, 1);
+    assert.equal(stored.revoke_token, revokedBody.undoToken);
+    assert.equal(stored.revoked_by, owner);
+
+    // Enquanto revogado, recusa prévia e resgate até a restauração confirmada.
+    await assert.rejects(hub.previewInvite("undo_p1", invite.code), failure("convite_revogado"));
+    await assert.rejects(hub.redeemInvite(guest, "undo_r1", invite.code), failure("convite_revogado"));
+
+    // Outro ator, token errado e corpo sem token falham sem reativar.
+    await assert.rejects(hub.restoreInvite(admin, invite.code, revokedBody.undoToken), failure("desfazer_invalido"));
+    await assert.rejects(hub.restoreInvite(owner, invite.code, crypto.randomUUID()), failure("desfazer_invalido"));
+    const noToken = await api(f, owner, "POST", `/api/invites/${invite.code}/restore`, {});
+    assert.equal(noToken.status, 400);
+    assert.equal(f.db.prepare("SELECT revoked FROM invites WHERE code=?").get(invite.code).revoked, 1);
+
+    // A restauração confirmada devolve o mesmo código, usos e prazo, limpando token e ator.
+    const restored = await api(f, owner, "POST", `/api/invites/${invite.code}/restore`, { undoToken: revokedBody.undoToken });
+    assert.equal(restored.status, 200);
+    assert.deepEqual(await restored.json(), { ok: true });
+    const after = f.db.prepare("SELECT expires,max_uses,uses,revoked,revoke_token,revoked_by FROM invites WHERE code=?").get(invite.code);
+    assert.equal(after.expires, before.expires);
+    assert.equal(after.max_uses, before.max_uses);
+    assert.equal(after.uses, before.uses);
+    assert.equal(after.revoked, 0);
+    assert.equal(after.revoke_token, null);
+    assert.equal(after.revoked_by, null);
+    await assert.rejects(hub.restoreInvite(owner, invite.code, revokedBody.undoToken), failure("convite_nao_revogado"));
+
+    // Revogação de outra pessoa e permissão atual: admin rebaixado não restaura.
+    const byAdmin = await hub.createInvite(admin, d.serverId, d.channelId);
+    const adminToken = (await hub.revokeInvite(admin, byAdmin.code)).undoToken;
+    await hub.changeDirectory(owner, "role", d.serverId, "member", admin);
+    await assert.rejects(hub.restoreInvite(admin, byAdmin.code, adminToken), failure("sem_permissao"));
+    await assert.rejects(hub.restoreInvite(owner, byAdmin.code, adminToken), failure("desfazer_invalido"));
+
+    // Revogar de novo gera outro token; DELETE em convite já revogado invalida o anterior e não concede Desfazer.
+    const againBody = await (await api(f, owner, "DELETE", `/api/invites/${invite.code}`)).json();
+    assert.equal(typeof againBody.undoToken, "string");
+    const second = await api(f, owner, "DELETE", `/api/invites/${invite.code}`);
+    assert.equal(second.status, 200);
+    assert.deepEqual(await second.json(), { ok: true });
+    await assert.rejects(hub.restoreInvite(owner, invite.code, againBody.undoToken), failure("desfazer_invalido"));
+    await assert.rejects(hub.restoreInvite(owner, invite.code, revokedBody.undoToken), failure("desfazer_invalido"));
+
+    // Convite esgotado, expirado e legado não voltam; convite pessoal volta só para o criador.
+    const oneUse = await hub.createInvite(owner, d.serverId, d.channelId, "server", { maxUses: 1 });
+    await hub.redeemInvite(guest, "undo_r2", oneUse.code);
+    const oneToken = (await hub.revokeInvite(owner, oneUse.code)).undoToken;
+    await assert.rejects(hub.restoreInvite(owner, oneUse.code, oneToken), failure("convite_esgotado"));
+    const expiring = await hub.createInvite(owner, d.serverId, d.channelId);
+    const expiringToken = (await hub.revokeInvite(owner, expiring.code)).undoToken;
+    f.db.prepare("UPDATE invites SET expires=? WHERE code=?").run(t0 - 1, expiring.code);
+    await assert.rejects(hub.restoreInvite(owner, expiring.code, expiringToken), failure("convite_expirado"));
+    f.db.prepare("INSERT INTO invites (code,user_id,expires,max_uses,uses,server_id,channel_id,kind) VALUES (?,?,?,?,0,NULL,?,'server')").run("LEGA-UNDO", owner, t0 + 86400, 5, d.channelId);
+    const legacyToken = (await hub.revokeInvite(owner, "LEGA-UNDO")).undoToken;
+    await assert.rejects(hub.restoreInvite(owner, "LEGA-UNDO", legacyToken), failure("convite_invalido"));
+    // Revogação antiga, sem token gravado, continua revogada e sem Desfazer.
+    f.db.prepare("INSERT INTO invites (code,user_id,expires,max_uses,uses,server_id,channel_id,kind,revoked) VALUES (?,?,?,?,0,?,?,'server',1)").run("OLDR-EVOK", owner, t0 + 86400, 5, d.serverId, d.channelId);
+    await assert.rejects(hub.restoreInvite(owner, "OLDR-EVOK", crypto.randomUUID()), failure("desfazer_invalido"));
+    assert.equal(f.db.prepare("SELECT revoked FROM invites WHERE code=?").get("OLDR-EVOK").revoked, 1);
+    const personal = await hub.createInvite(owner, undefined, undefined, "personal");
+    const personalToken = (await hub.revokeInvite(owner, personal.code)).undoToken;
+    await assert.rejects(hub.restoreInvite(admin, personal.code, personalToken), failure("desfazer_invalido"));
+    await hub.restoreInvite(owner, personal.code, personalToken);
+    assert.equal(f.db.prepare("SELECT revoked,revoke_token FROM invites WHERE code=?").get(personal.code).revoked, 0);
+
+    // Teto de 10 ativos por criador também vale ao restaurar.
+    const quota = await oauth(hub, "undo_quota");
+    const dq = (await hub.changeDirectory(quota, "create", "", "Quota")).snapshot.destination;
+    const many = [];
+    for (let i = 0; i < 10; i++) many.push(await hub.createInvite(quota, dq.serverId, dq.channelId));
+    const quotaToken = (await hub.revokeInvite(quota, many[0].code)).undoToken;
+    await hub.createInvite(quota, dq.serverId, dq.channelId);
+    await assert.rejects(hub.restoreInvite(quota, many[0].code, quotaToken), failure("limite_convites"));
+  } finally { Date.now = originalNow; f.db.close(); }
 });

@@ -14,7 +14,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -32,8 +32,142 @@ pub enum Phase {
     Stopping,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ending {
+    pub state: EndingState,
+    pub deadline_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndingState {
+    Ending,
+    Ended,
+    Failed,
+}
+
+#[derive(Default)]
+struct EndingMachine {
+    generation: u64,
+    value: Option<Ending>,
+}
+impl EndingMachine {
+    /// Encerramento pedido ou falho: não reinicia a live por conta própria.
+    fn blocks_restart(&self) -> bool {
+        self.value
+            .as_ref()
+            .is_some_and(|e| matches!(e.state, EndingState::Ending | EndingState::Failed))
+    }
+    fn request(&mut self, phase: Phase, changing: bool, now: u64) -> bool {
+        if (phase == Phase::Idle && !changing)
+            || self
+                .value
+                .as_ref()
+                .is_some_and(|e| e.state == EndingState::Ending)
+        {
+            return false;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.value = Some(Ending {
+            state: EndingState::Ending,
+            deadline_ms: if phase == Phase::Live && !changing {
+                Some(now.saturating_add(5000))
+            } else {
+                None
+            },
+        });
+        true
+    }
+    fn cancel(&mut self) -> bool {
+        if !self
+            .value
+            .as_ref()
+            .is_some_and(|e| e.state == EndingState::Ending && e.deadline_ms.is_some())
+        {
+            return false;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.value = None;
+        true
+    }
+    fn begin_stop(&mut self, generation: u64, now: u64) -> bool {
+        if self.generation != generation
+            || !self.value.as_ref().is_some_and(|e| {
+                e.state == EndingState::Ending && e.deadline_ms.is_some_and(|d| now >= d)
+            })
+        {
+            return false;
+        }
+        self.value = Some(Ending {
+            state: EndingState::Ending,
+            deadline_ms: None,
+        });
+        true
+    }
+    fn retry(&mut self) -> bool {
+        if !self
+            .value
+            .as_ref()
+            .is_some_and(|e| e.state == EndingState::Failed)
+        {
+            return false;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.value = Some(Ending {
+            state: EndingState::Ending,
+            deadline_ms: None,
+        });
+        true
+    }
+    fn finish(&mut self, state: EndingState, generation: u64) -> bool {
+        if self.generation != generation
+            || !self.value.as_ref().is_some_and(|e| {
+                (e.state == EndingState::Ending && e.deadline_ms.is_none())
+                    || (state == EndingState::Ended && e.state == EndingState::Failed)
+            })
+        {
+            return false;
+        }
+        self.value = Some(Ending {
+            state,
+            deadline_ms: None,
+        });
+        true
+    }
+    fn timeout(&mut self, generation: u64, elapsed: Duration) -> bool {
+        elapsed >= STOP_GRACE + Duration::from_secs(2)
+            && self.finish(EndingState::Failed, generation)
+    }
+    fn on_session_exit(&mut self) {
+        if self
+            .value
+            .as_ref()
+            .is_some_and(|e| matches!(e.state, EndingState::Ending | EndingState::Failed))
+        {
+            self.generation = self.generation.wrapping_add(1);
+            self.value = Some(Ending {
+                state: EndingState::Ended,
+                deadline_ms: None,
+            });
+        }
+    }
+    fn reset(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.value = None;
+    }
+}
+fn epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ShareState {
+    pub ending: Option<Ending>,
     pub privacy_supported: bool,
     pub privacy_video: Option<madscreen_ipc::privacy::VideoState>,
     pub privacy_pending: bool,
@@ -45,6 +179,8 @@ pub struct ShareState {
     pub source: Option<String>,
     pub source_instance_id: Option<String>,
     pub encoder: Option<String>,
+    pub codec: Option<String>,
+    pub av1_fallback: bool,
     pub width: u32,
     pub height: u32,
     pub source_width: u32,
@@ -55,6 +191,10 @@ pub struct ShareState {
     pub bitrate_bps: u64,
     pub fps_target: f64,
     pub bitrate_target_bps: u32,
+    pub rtt_ms: Option<f64>,
+    pub loss_fraction: Option<f64>,
+    /// Envio estimado pelo WebRTC; ausente quando o relatório ainda não traz o dado.
+    pub available_bitrate_bps: Option<f64>,
     pub publishing: bool,
     pub publishing_connected: Option<bool>,
     /// Fontes de áudio ativas; `None` quando a transmissão não pediu áudio.
@@ -77,6 +217,8 @@ struct Session {
     privacy_sequence: u64,
     privacy_operation: Option<madscreen_ipc::privacy::Operation>,
     privacy_audio: Option<bool>,
+    av1_fallback_pending: bool,
+    av1_fallback_retried: bool,
 }
 
 #[derive(Default)]
@@ -85,6 +227,7 @@ struct Inner {
     state: ShareState,
     publisher_history: madscreen_ipc::diagnostics::PublisherHistory,
     operation: u64,
+    ending: EndingMachine,
 }
 
 impl Inner {
@@ -238,6 +381,16 @@ impl Engine {
         request: StartRequest,
         operation: Option<u64>,
     ) -> Result<bool, String> {
+        self.start_with_av1_fallback(notify, request, operation, false)
+    }
+
+    fn start_with_av1_fallback(
+        &self,
+        notify: &Listener,
+        request: StartRequest,
+        operation: Option<u64>,
+        av1_fallback_retried: bool,
+    ) -> Result<bool, String> {
         if !request.quality.is_supported() {
             return Err(
                 "qualidade não suportada (use 720p/1080p/1440p/2160p ou Nativa a 30/60 FPS)".into(),
@@ -295,10 +448,14 @@ impl Engine {
             privacy_sequence: 0,
             privacy_operation: None,
             privacy_audio: None,
+            av1_fallback_pending: false,
+            av1_fallback_retried,
         });
+        guard.ending.reset();
         guard.publisher_history.clear();
         guard.state = ShareState {
             changing: operation.is_some(),
+            av1_fallback: av1_fallback_retried,
             session_id: id,
             quality_height: request.quality.height,
             phase: if picking {
@@ -332,7 +489,138 @@ impl Engine {
     }
 
     pub fn stop(&self, app: &AppHandle) {
+        {
+            let mut guard = lock(&self.inner);
+            guard.ending.reset();
+            guard.state.ending = None;
+        }
         self.request_stop(&listener(app), true);
+    }
+
+    pub fn request_end(&self, app: &AppHandle) {
+        self.request_end_internal(&listener(app));
+    }
+    fn request_end_internal(&self, notify: &Listener) {
+        let mut guard = lock(&self.inner);
+        let phase = guard.state.phase;
+        let changing = guard.state.changing;
+        if !guard.ending.request(phase, changing, epoch_ms()) {
+            return;
+        }
+        let generation = guard.ending.generation;
+        if phase != Phase::Live || changing {
+            guard.state.ending = guard.ending.value.clone();
+            drop(guard);
+            self.ending_stop(notify, generation);
+            return;
+        }
+        let session_id = guard.state.session_id;
+        let deadline = guard
+            .ending
+            .value
+            .as_ref()
+            .and_then(|e| e.deadline_ms)
+            .unwrap_or_default();
+        guard.state.ending = guard.ending.value.clone();
+        drop(guard);
+        notify(self, true);
+        let this = self.clone();
+        let notify = notify.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(5));
+            let mut guard = lock(&this.inner);
+            if guard.state.phase != Phase::Live
+                || guard.state.changing
+                || guard.state.session_id != session_id
+            {
+                if guard.ending.generation == generation && guard.ending.cancel() {
+                    guard.state.ending = None;
+                    drop(guard);
+                    notify(&this, true);
+                }
+                return;
+            }
+            if !guard.ending.begin_stop(generation, deadline) {
+                return;
+            }
+            guard.state.ending = guard.ending.value.clone();
+            drop(guard);
+            this.ending_stop(&notify, generation);
+        });
+    }
+    pub fn cancel_end(&self, app: &AppHandle) {
+        self.cancel_end_internal(&listener(app));
+    }
+    fn cancel_end_internal(&self, notify: &Listener) {
+        let mut guard = lock(&self.inner);
+        if !guard.ending.cancel() {
+            return;
+        }
+        guard.state.ending = None;
+        drop(guard);
+        notify(self, true);
+    }
+    pub fn retry_end(&self, app: &AppHandle) {
+        let mut guard = lock(&self.inner);
+        if !guard.ending.retry() {
+            return;
+        }
+        let generation = guard.ending.generation;
+        guard.state.ending = guard.ending.value.clone();
+        drop(guard);
+        self.ending_stop(&listener(app), generation);
+    }
+    fn ending_stop(&self, notify: &Listener, generation: u64) {
+        let mut guard = lock(&self.inner);
+        if guard.ending.generation != generation {
+            return;
+        }
+        guard.cancel_change();
+        let result = guard.session.as_mut().map(|session| {
+            let id = session.id;
+            (
+                id,
+                madscreen_ipc::write_line(&mut session.stdin, &Command::Stop),
+            )
+        });
+        let Some((id, result)) = result else {
+            guard.state.phase = Phase::Idle;
+            guard.ending.finish(EndingState::Ended, generation);
+            guard.state.ending = guard.ending.value.clone();
+            drop(guard);
+            notify(self, true);
+            return;
+        };
+        if result.is_err() {
+            guard.ending.finish(EndingState::Failed, generation);
+            guard.state.ending = guard.ending.value.clone();
+            drop(guard);
+            notify(self, true);
+            return;
+        }
+        guard.state.phase = Phase::Stopping;
+        guard.state.ending = guard.ending.value.clone();
+        drop(guard);
+        notify(self, true);
+        let this = self.clone();
+        let notify = notify.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            thread::sleep(STOP_GRACE);
+            if let Some(session) = lock(&this.inner).session.as_mut().filter(|s| s.id == id) {
+                let _ = session.child.kill();
+            }
+            thread::sleep(Duration::from_secs(2));
+            let mut guard = lock(&this.inner);
+            if guard.state.session_id == id
+                && guard.state.phase != Phase::Idle
+                && guard.ending.timeout(generation, started.elapsed())
+            {
+                guard.state.ending = guard.ending.value.clone();
+                drop(guard);
+                notify(&this, true);
+            }
+        });
     }
 
     pub fn privacy(
@@ -464,6 +752,7 @@ impl Engine {
     /// Chamado ao sair do app: não deixa o engine (e a GPU) para trás.
     pub fn shutdown(&self) {
         let mut guard = lock(&self.inner);
+        guard.ending.reset();
         guard.cancel_change();
         if let Some(mut session) = guard.session.take() {
             let _ = madscreen_ipc::write_line(&mut session.stdin, &Command::Stop);
@@ -529,6 +818,8 @@ impl Engine {
             if next == previous {
                 return Ok(true);
             }
+            guard.ending.cancel();
+            guard.state.ending = guard.ending.value.clone();
             guard.operation = guard.operation.wrapping_add(1);
             guard.state.changing = true;
             (guard.operation, previous, next)
@@ -676,6 +967,41 @@ impl Engine {
         };
         let Some(mut session) = session else { return };
         let status = session.child.wait().ok();
+        if session.av1_fallback_pending {
+            let mut retry = session.request.clone();
+            retry.av1 = false;
+            let operation = {
+                let mut guard = lock(&self.inner);
+                if guard.session.is_some()
+                    || guard.state.phase == Phase::Stopping
+                    || guard.ending.blocks_restart()
+                {
+                    None
+                } else {
+                    let op = guard.state.changing.then_some(guard.operation);
+                    guard.state = ShareState {
+                        changing: guard.state.changing,
+                        av1_fallback: true,
+                        ..ShareState::default()
+                    };
+                    Some(op)
+                }
+            };
+            if let Some(operation) = operation {
+                match self.start_with_av1_fallback(notify, retry, operation, true) {
+                    Ok(_) => return,
+                    Err(error) => {
+                        let mut guard = lock(&self.inner);
+                        guard.state.changing = false;
+                        guard.state.message = Some(error);
+                        guard.state.message_is_error = true;
+                        drop(guard);
+                        notify(self, true);
+                        return;
+                    }
+                }
+            }
+        }
         let mut guard = lock(&self.inner);
         // Shutdown pode ter cancelado a troca e uma nova sessão pode já existir.
         if guard.session.is_some() || (guard.state.phase == Phase::Idle && !guard.state.changing) {
@@ -707,7 +1033,10 @@ impl Engine {
         } else {
             None
         };
+        guard.ending.on_session_exit();
+        let ending = guard.ending.value.clone();
         guard.state = ShareState {
+            ending,
             changing: guard.state.changing,
             message,
             message_is_error,
@@ -769,6 +1098,24 @@ impl Engine {
             {
                 guard.publisher_history.record((**sample).clone());
             }
+            if let Event::Status {
+                diagnostic_sample, ..
+            } = &event
+            {
+                let sender = diagnostic_sample
+                    .as_ref()
+                    .and_then(|sample| sample.sender)
+                    .filter(|sample| sample.sample_age_ms <= 15_000);
+                guard.state.rtt_ms = sender.and_then(|sample| sample.rtt_ms);
+                guard.state.loss_fraction = sender.and_then(|sample| sample.loss_fraction);
+                guard.state.available_bitrate_bps = sender
+                    .and_then(|sample| sample.available_outgoing_bitrate_bps)
+                    .filter(|value| value.is_finite() && *value > 0.);
+            }
+            let av1_fallback_retried = guard
+                .session
+                .as_ref()
+                .is_some_and(|s| s.av1_fallback_retried);
             let state = &mut guard.state;
             match event {
                 Event::Ready { version, .. } => state.privacy_supported = version >= 4,
@@ -811,12 +1158,16 @@ impl Engine {
                     fps_target,
                     bitrate_target_bps,
                     publishing,
+                    codec,
+                    av1_fallback,
                     ..
                 } => {
                     state.phase = Phase::Live;
                     state.changing = false;
                     state.source = Some(source);
                     state.encoder = encoder;
+                    state.codec = codec;
+                    state.av1_fallback = av1_fallback || av1_fallback_retried;
                     state.width = width;
                     state.height = height;
                     state.source_width = source_width;
@@ -856,6 +1207,20 @@ impl Engine {
                     message,
                     diagnostic,
                 } => {
+                    if code == ErrorCode::Av1Unavailable
+                        && guard.state.phase != Phase::Stopping
+                        && !guard.ending.blocks_restart()
+                        && guard
+                            .session
+                            .as_ref()
+                            .is_some_and(|s| s.request.av1 && !s.av1_fallback_retried)
+                    {
+                        if let Some(session) = guard.session.as_mut() {
+                            session.av1_fallback_pending = true;
+                        }
+                        return;
+                    }
+                    let state = &mut guard.state;
                     if code == ErrorCode::Transport {
                         state.publishing_connected = Some(false);
                     }
@@ -882,7 +1247,10 @@ impl Engine {
             .get_webview_window("main")
             .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
         if visible {
-            let _ = app.emit("share-state", &state);
+            let _ = app.emit_to("main", "share-state", &state);
+        }
+        if app.get_webview_window("live-controls").is_some() {
+            let _ = app.emit_to("live-controls", "share-state", &state);
         }
     }
 }
@@ -918,6 +1286,86 @@ mod lifecycle_tests {
         engine.start_internal(&notify, request(), None)?;
         until(|| engine.snapshot().phase == Phase::Live)?;
         Ok((Fixture(engine), notify))
+    }
+
+    #[test]
+    fn ending_blocks_restart_until_ended() {
+        use super::{Ending, EndingMachine, EndingState};
+        let mut machine = EndingMachine::default();
+        assert!(!machine.blocks_restart());
+        for (state, expected) in [
+            (EndingState::Ending, true),
+            (EndingState::Failed, true),
+            (EndingState::Ended, false),
+        ] {
+            machine.value = Some(Ending {
+                state,
+                deadline_ms: None,
+            });
+            assert_eq!(machine.blocks_restart(), expected);
+        }
+    }
+
+    #[test]
+    fn ending_machine_handles_cancel_timeout_retry_and_completion() {
+        use super::{EndingMachine, EndingState};
+        let mut machine = EndingMachine::default();
+        assert!(!machine.request(Phase::Idle, false, 100));
+        assert!(machine.request(Phase::Starting, false, 100));
+        assert_eq!(machine.value.as_ref().and_then(|e| e.deadline_ms), None);
+        machine.reset();
+        assert!(machine.request(Phase::Live, true, 100));
+        assert_eq!(machine.value.as_ref().and_then(|e| e.deadline_ms), None);
+        machine.reset();
+        assert!(machine.request(Phase::Live, false, 100));
+        let stale = machine.generation;
+        assert!(machine.cancel());
+        assert!(!machine.begin_stop(stale, 5100));
+        assert!(machine.request(Phase::Live, false, 200));
+        let generation = machine.generation;
+        assert!(!machine.begin_stop(generation, 5199));
+        assert!(machine.begin_stop(generation, 5200));
+        assert!(!machine.timeout(generation, Duration::from_millis(5999)));
+        assert!(machine.timeout(generation, Duration::from_secs(6)));
+        assert!(machine.retry());
+        assert!(!machine.finish(EndingState::Ended, generation));
+        assert!(machine.finish(EndingState::Ended, machine.generation));
+        assert!(machine.request(Phase::Live, false, 300));
+        machine.on_session_exit();
+        assert!(machine.value.as_ref().is_some_and(|e| e.state == EndingState::Ended && e.deadline_ms.is_none()));
+        machine.reset();
+        assert!(machine.value.is_none());
+    }
+
+    #[test]
+    fn ending_cancel_prevents_timer_and_next_request_stops_process() -> Result<(), String> {
+        let (fixture, notify) = fixture()?;
+        let engine = &fixture.0;
+        engine.request_end_internal(&notify);
+        assert!(
+            engine
+                .snapshot()
+                .ending
+                .as_ref()
+                .is_some_and(|e| e.deadline_ms.is_some())
+        );
+        engine.cancel_end_internal(&notify);
+        assert!(engine.snapshot().ending.is_none());
+        engine.request_end_internal(&notify);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !engine
+            .snapshot()
+            .ending
+            .as_ref()
+            .is_some_and(|e| e.state == super::EndingState::Ended)
+        {
+            if Instant::now() >= deadline {
+                return Err("timeout ao aguardar estado Ended".into());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(engine.snapshot().phase, Phase::Idle);
+        Ok(())
     }
 
     #[test]
@@ -1246,6 +1694,8 @@ mod lifecycle_tests {
                 direct_session_id: None,
                 profile_level_id: None,
             }),
+            ultra: false,
+            av1: false,
             audio: Some(AudioRequest {
                 follow_window: true,
                 ..AudioRequest::default()
@@ -1368,5 +1818,158 @@ mod lifecycle_tests {
             assert_eq!(state.audio_active, None);
             assert!(!state.changing);
         }
+    }
+
+    fn av1_engine(script: &str) -> (Fixture, super::Listener) {
+        let engine = Engine {
+            test_command: Some(Arc::new(vec![
+                if cfg!(windows) { "python" } else { "python3" }.into(),
+                "-u".into(),
+                "-c".into(),
+                script.into(),
+            ])),
+            ..Engine::default()
+        };
+        let notify: super::Listener = Arc::new(|_, _| {});
+        (Fixture(engine), notify)
+    }
+
+    #[test]
+    fn av1_failure_during_ending_does_not_restart() -> Result<(), String> {
+        use std::io::Write;
+        let script = r#"
+import json, sys
+def emit(event, **fields):
+    print(json.dumps(dict(event=event, **fields)), flush=True)
+emit("ready", version=4, engine="av1-fixture")
+req = json.loads(sys.stdin.readline())
+emit("started", source="fixture", width=1280, height=720, fps_target=60, bitrate_target_bps=4000000, publishing=True, codec="av1" if req.get("av1") else "h264")
+sys.stdin.readline()
+emit("error", code="av1_unavailable", message="AV1 parou nesta GPU")
+sys.exit(1)
+"#;
+        let (fixture, notify) = av1_engine(script);
+        let mut req = request();
+        req.av1 = true;
+        fixture.0.start_internal(&notify, req, None)?;
+        until(|| fixture.0.snapshot().phase == Phase::Live)?;
+        fixture.0.request_end_internal(&notify);
+        {
+            let mut guard = lock(&fixture.0.inner);
+            let session = guard.session.as_mut().ok_or("sessão ausente")?;
+            writeln!(session.stdin, "trigger").map_err(|e| e.to_string())?;
+        }
+        until(|| {
+            fixture
+                .0
+                .snapshot()
+                .ending
+                .as_ref()
+                .is_some_and(|e| e.state == super::EndingState::Ended)
+        })?;
+        let state = fixture.0.snapshot();
+        assert_eq!(state.phase, Phase::Idle);
+        assert!(!state.av1_fallback);
+        assert!(lock(&fixture.0.inner).session.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn av1_unavailable_restarts_once_with_h264_and_marks_fallback() -> Result<(), String> {
+        let script = r#"
+import json, sys
+def emit(event, **fields):
+    print(json.dumps(dict(event=event, **fields)), flush=True)
+emit("ready", version=4, engine="av1-fixture")
+req = json.loads(sys.stdin.readline())
+if req.get("av1"):
+    emit("error", code="av1_unavailable", message="O servidor não aceitou AV1")
+    sys.exit(1)
+emit("started", source="fixture", width=1280, height=720, fps_target=60, bitrate_target_bps=4000000, publishing=True, codec="h264")
+for line in sys.stdin:
+    if json.loads(line).get("cmd") == "stop":
+        emit("stopped", reason="requested")
+        break
+"#;
+        let (fixture, notify) = av1_engine(script);
+        let mut req = request();
+        req.av1 = true;
+        fixture.0.start_internal(&notify, req, None)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while fixture.0.snapshot().phase != Phase::Live {
+            assert!(Instant::now() < deadline, "estado: {:?}", fixture.0.snapshot());
+            thread::sleep(Duration::from_millis(20));
+        }
+        let state = fixture.0.snapshot();
+        assert_eq!(state.codec.as_deref(), Some("h264"));
+        assert!(state.av1_fallback);
+        assert!(!state.message_is_error);
+        assert_eq!(state.message, None);
+        Ok(())
+    }
+
+    #[test]
+    fn av1_unavailable_second_failure_surfaces_as_error() -> Result<(), String> {
+        let script = r#"
+import json, sys
+def emit(event, **fields):
+    print(json.dumps(dict(event=event, **fields)), flush=True)
+emit("ready", version=4, engine="av1-fixture")
+_ = json.loads(sys.stdin.readline())
+emit("error", code="av1_unavailable", message="AV1 falhou na segunda tentativa")
+sys.exit(1)
+"#;
+        let (fixture, notify) = av1_engine(script);
+        let mut req = request();
+        req.av1 = true;
+        fixture.0.start_internal(&notify, req, None)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let state = fixture.0.snapshot();
+            if state.phase == Phase::Idle && state.message_is_error {
+                assert_eq!(
+                    state.message.as_deref(),
+                    Some("AV1 falhou na segunda tentativa")
+                );
+                assert!(!state.av1_fallback);
+                break;
+            }
+            assert!(Instant::now() < deadline, "estado: {:?}", state);
+            thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn started_records_effective_av1_codec_and_resets_on_stop() -> Result<(), String> {
+        let script = r#"
+import json, sys
+def emit(event, **fields):
+    print(json.dumps(dict(event=event, **fields)), flush=True)
+emit("ready", version=4, engine="av1-fixture")
+_ = json.loads(sys.stdin.readline())
+emit("started", source="fixture", width=1280, height=720, fps_target=60, bitrate_target_bps=4000000, publishing=True, codec="av1")
+for line in sys.stdin:
+    if json.loads(line).get("cmd") == "stop":
+        emit("stopped", reason="requested")
+        break
+"#;
+        let (fixture, notify) = av1_engine(script);
+        let mut req = request();
+        req.av1 = true;
+        fixture.0.start_internal(&notify, req, None)?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while fixture.0.snapshot().phase != Phase::Live {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(20));
+        }
+        let state = fixture.0.snapshot();
+        assert_eq!(state.codec.as_deref(), Some("av1"));
+        assert!(!state.av1_fallback);
+        fixture.0.shutdown();
+        let stopped = fixture.0.snapshot();
+        assert_eq!(stopped.codec, None);
+        assert!(!stopped.av1_fallback);
+        Ok(())
     }
 }

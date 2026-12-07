@@ -40,7 +40,7 @@ export async function checkShareHistory(check:(ok:unknown,label:string)=>void,fl
     { const audience=view.root.querySelector<HTMLSelectElement>('select[aria-label="Canal da transmissão"]')!; audience.value="channel"; audience.dispatchEvent(new Event("change")); }
   const button=(text:string)=>[...view.root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent===text)!;
   const go=()=>document.querySelector<HTMLButtonElement>(".pk-go")!;
-  const recent=()=>[...document.querySelectorAll<HTMLButtonElement>(".pk-body button")].find(b=>b.textContent?.startsWith("game.exe ·"))!;
+  const recent=()=>[...document.querySelectorAll<HTMLButtonElement>(".pk-body button")].find(b=>b.textContent?.startsWith("game.exe,"))!;
   try {
     button("Escolher janela ou tela").click();await flush();
     check(starts.length===0&&!!recent()&&!recent().disabled,"Abrir app/seletor e carregar recentes não inicia captura");
@@ -48,7 +48,7 @@ export async function checkShareHistory(check:(ok:unknown,label:string)=>void,fl
       "Sugestão confirma HWND e instância na listagem elegível sem iniciar captura");
     recent().click();await flush();
     check(starts.length===0&&document.querySelector('.pk-card[aria-pressed="true"] .pk-title')?.textContent==="Fonte privada do laboratório"
-      && document.querySelector('.pk-side [aria-label="Taxa de quadros"] [aria-checked="true"]')?.textContent==="30 FPS","Recente marca a fonte, restaura som/qualidade no painel e aguarda Ir ao vivo");
+      && document.querySelector('.pk-side [aria-label="Taxa de quadros"] [aria-checked="true"]')?.textContent==="30","Recente marca a fonte, restaura som/qualidade no painel e aguarda Ir ao vivo");
     const prior=windows;windows=[{...windows[0],instance_id:"c".repeat(64)}];
     go().click();await flush();
     check(starts.length===0&&view.root.textContent?.includes("fechada ou substituída"),"Janela reciclada entre seleção e início é recusada sem fallback para monitor");
@@ -61,11 +61,11 @@ export async function checkShareHistory(check:(ok:unknown,label:string)=>void,fl
     const stored=localStorage.getItem(key)!;
     check(!stored.includes("Fonte privada")&&!stored.includes("456")&&!stored.includes(instanceId)&&stored.includes(appId),"Histórico gravado após início confirmado exclui título, alvo efêmero e identidade da instância");
     view.root.querySelector<HTMLDetailsElement>('.share-quality')!.open=true;
-    [...view.root.querySelectorAll<HTMLButtonElement>('[aria-label="Taxa de quadros"] button')].find(b=>b.textContent==="60 FPS")!.click();await flush();
+    [...view.root.querySelectorAll<HTMLButtonElement>('[aria-label="Taxa de quadros"] button')].find(b=>b.textContent==="60")!.click();await flush();
     button("Aplicar qualidade").click();await flush();
     check(JSON.parse(localStorage.getItem(key)!).apps[0].fps===60,"Qualidade aplicada durante live só atualiza perfil após confirmação do supervisor da mesma fonte");
     failChange=true;
-    [...view.root.querySelectorAll<HTMLButtonElement>('[aria-label="Taxa de quadros"] button')].find(b=>b.textContent==="30 FPS")!.click();await flush();
+    [...view.root.querySelectorAll<HTMLButtonElement>('[aria-label="Taxa de quadros"] button')].find(b=>b.textContent==="30")!.click();await flush();
     button("Aplicar qualidade").click();await flush();
     check(JSON.parse(localStorage.getItem(key)!).apps[0].fps===60,"Falha/rollback de alteração conserva perfil confirmado anterior");
     failChange=false;
@@ -110,7 +110,7 @@ export async function checkShareHistory(check:(ok:unknown,label:string)=>void,fl
         else{
           document.querySelector<HTMLButtonElement>(".pk-grid .pk-card")!.click();await flush();
           [...document.querySelectorAll<HTMLButtonElement>('.pk-side [aria-label="Resolução"] button')].find(b=>b.textContent?.startsWith("720p"))!.click();await flush();
-          [...document.querySelectorAll<HTMLButtonElement>('.pk-side [aria-label="Taxa de quadros"] button')].find(b=>b.textContent==="30 FPS")!.click();await flush();
+          [...document.querySelectorAll<HTMLButtonElement>('.pk-side [aria-label="Taxa de quadros"] button')].find(b=>b.textContent==="30")!.click();await flush();
         }
         go().click();await flush();interactionCounts.push(clicks);
       }finally{document.removeEventListener("click",count,true);view.dispose?.();}

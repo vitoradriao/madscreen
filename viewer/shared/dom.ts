@@ -12,13 +12,13 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-// Fundos com texto branco legível (contraste ≥ 4,5:1) e longe do vermelho, que é só de "ao vivo".
-const TINTS = ["#6B4EE6", "#0F7F6E", "#A8620E", "#2F6FD6", "#B83C86", "#3F7D2A", "#55657A", "#0E7490"];
-/** Cor estável por pessoa ou servidor: o mesmo id sempre recebe a mesma cor. */
-export function tint(id: string): string {
+/** Cor estável por pessoa ou servidor (tokens tint-1 a tint-8, com o fg de cada tom): o mesmo id sempre recebe a mesma cor. */
+export function setTint(node: HTMLElement, id: string): void {
   let hash = 0;
   for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return TINTS[hash % TINTS.length]!;
+  const tone = hash % 8 + 1;
+  node.style.setProperty("--tint", `var(--tint-${tone})`);
+  node.style.setProperty("--tint-fg", `var(--tint-${tone}-fg)`);
 }
 
 /** SVG estático de `icons.ts` (nunca de dados externos). */
@@ -103,7 +103,7 @@ export function segmented<T extends number | string>(
 }
 
 export function initials(name: string): string {
-  return name.trim().slice(0, 2) || "?";
+  return [...name.trim()][0]?.toUpperCase() ?? "?";
 }
 
 export function ago(since: number): string {

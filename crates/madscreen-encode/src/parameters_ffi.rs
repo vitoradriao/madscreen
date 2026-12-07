@@ -21,16 +21,17 @@ pub fn apply_config(config: &EncoderConfig, native: &mut NV_ENC_CONFIG) -> Resul
     rc.maxBitRate = config.bitrate_bps;
     rc.vbvBufferSize = config.vbv_bits()?;
     rc.vbvInitialDelay = rc.vbvBufferSize;
-    rc.set_zeroReorderDelay(1);
-    rc.set_enableLookahead(0);
+    rc.set_zeroReorderDelay(u32::from(config.lookahead_depth == 0));
+    rc.set_enableLookahead(u32::from(config.lookahead_depth > 0));
     rc.set_enableExtLookahead(0);
-    rc.lookaheadDepth = 0;
+    rc.lookaheadDepth = config.lookahead_depth;
     rc.set_enableAQ(u32::from(config.spatial_aq));
-    rc.set_enableTemporalAQ(0);
+    rc.set_enableTemporalAQ(u32::from(config.temporal_aq));
     rc.lowDelayKeyFrameScale = LOW_DELAY_KEYFRAME_SCALE;
     rc.multiPass = match config.multipass {
         MultiPass::Disabled => NV_ENC_MULTI_PASS_DISABLED,
         MultiPass::QuarterRes => NV_ENC_TWO_PASS_QUARTER_RESOLUTION,
+        MultiPass::FullRes => NV_ENC_TWO_PASS_FULL_RESOLUTION,
     };
     let (enabled, period, count) = config
         .intra_refresh
@@ -124,7 +125,7 @@ pub fn initialize_params(config: &EncoderConfig) -> NV_ENC_INITIALIZE_PARAMS {
         enablePTD: 1,
         maxEncodeWidth: config.width,
         maxEncodeHeight: config.height,
-        tuningInfo: NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
+        tuningInfo: config.nvenc_tuning.native(),
         ..Default::default()
     }
 }
@@ -183,6 +184,43 @@ pub fn check(operation: &'static str, code: NVENCSTATUS) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn laboratory_nvenc_settings_and_defaults() -> Result<()> {
+        for (config, tuning, lookahead, zero_delay, temporal, multipass) in [
+            (
+                EncoderConfig::default(),
+                NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
+                0,
+                1,
+                0,
+                NV_ENC_MULTI_PASS_DISABLED,
+            ),
+            (
+                EncoderConfig {
+                    nvenc_tuning: crate::NvencTuning::LowLatency,
+                    lookahead_depth: 16,
+                    temporal_aq: true,
+                    multipass: MultiPass::FullRes,
+                    ..Default::default()
+                },
+                NV_ENC_TUNING_INFO_LOW_LATENCY,
+                16,
+                0,
+                1,
+                NV_ENC_TWO_PASS_FULL_RESOLUTION,
+            ),
+        ] {
+            let mut native = NV_ENC_CONFIG::default();
+            apply_config(&config, &mut native)?;
+            assert_eq!(initialize_params(&config).tuningInfo, tuning);
+            assert_eq!(native.rcParams.enableLookahead(), u32::from(lookahead > 0));
+            assert_eq!(native.rcParams.lookaheadDepth, lookahead);
+            assert_eq!(native.rcParams.zeroReorderDelay(), zero_delay);
+            assert_eq!(native.rcParams.enableTemporalAQ(), temporal);
+            assert_eq!(native.rcParams.multiPass, multipass);
+        }
+        Ok(())
+    }
     #[test]
     fn laboratory_main_changes_real_encoder_profile_without_lookahead() -> Result<()> {
         let config = EncoderConfig {
@@ -303,7 +341,7 @@ pub unsafe fn initialize_driver_mode(
             handle,
             config.codec.guid(),
             config.preset.guid(),
-            NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
+            config.nvenc_tuning.native(),
             &mut preset,
         )
     })?;

@@ -42,6 +42,9 @@ pub struct SenderStats {
     pub target_bitrate_bps: Option<f64>,
     pub available_outgoing_bitrate_bps: Option<f64>,
     pub rtt_ms: Option<f64>,
+    /// Fração de pacotes perdida informada pelo receptor remoto, quando disponível.
+    #[serde(default)]
+    pub loss_fraction: Option<f64>,
     pub ice_selection: IceSelection,
     pub limitation: QualityLimitation,
 }
@@ -146,6 +149,8 @@ pub struct PublisherSample {
     pub async_readback_tuning: Option<TuningDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reduction_box_tuning: Option<TuningDecision>,
+    #[serde(default)]
+    pub ultra_tuning: Option<TuningDecision>,
     /// Máximos do readback FFmpeg no intervalo; ausentes no NVENC (zero-copy).
     #[serde(default)]
     pub readback_map_max_ms: Option<f64>,
@@ -295,6 +300,28 @@ impl PublisherHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ultra_tuning_is_additive() -> Result<(), Box<dyn std::error::Error>> {
+        let mut json = serde_json::to_value(PublisherSample::default())?;
+        assert!(
+            json.as_object_mut()
+                .ok_or("sample object")?
+                .remove("ultra_tuning")
+                .is_some()
+        );
+        let old: PublisherSample = serde_json::from_value(json)?;
+        assert_eq!(old.ultra_tuning, None);
+        let sample = PublisherSample {
+            ultra_tuning: Some(TuningDecision {
+                active: true,
+                reason: "suportado".into(),
+            }),
+            ..old
+        };
+        let restored: PublisherSample = serde_json::from_str(&serde_json::to_string(&sample)?)?;
+        assert_eq!(restored.ultra_tuning, sample.ultra_tuning);
+        Ok(())
+    }
     #[test]
     fn keyframe_rate_splits_reasons_over_the_last_minute() {
         let sample = |at_ms: u64, total, requested: Option<u64>, idle| PublisherSample {

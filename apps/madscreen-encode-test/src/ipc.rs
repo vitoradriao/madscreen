@@ -1,6 +1,6 @@
 //! Sessão do sidecar e tradução do protocolo, sem estado por frame.
 #![cfg_attr(not(windows), allow(dead_code))]
-use crate::options::{Options, Source, Transport};
+use crate::options::{CodecArg, Options, Source, Transport};
 use anyhow::{Result, ensure};
 use clap::Parser;
 use madscreen_encode::FrameRate;
@@ -38,6 +38,14 @@ mod configured_profile_tests {
     }
 }
 
+pub(crate) fn ultra_bitrate_bps(base_bps: u32) -> u32 {
+    const ULTRA_REFERENCE_BITRATE_BPS: u64 = 16_000_000;
+    let reference = u64::from(madscreen_ipc::resolution::REFERENCE_BITRATE_BPS);
+    let scaled_100k = (u64::from(base_bps) * ULTRA_REFERENCE_BITRATE_BPS + reference * 50_000)
+        / (reference * 100_000);
+    (scaled_100k * 100_000).clamp(2_000_000, 40_000_000) as u32
+}
+
 pub fn options_from_request(request: StartRequest) -> Result<Options> {
     ensure!(
         request.quality.is_supported(),
@@ -68,14 +76,26 @@ pub fn options_from_request(request: StartRequest) -> Result<Options> {
             Source::WindowHandle(hwnd)
         }
     };
+    options.ultra = request.ultra;
+    options.av1_preferred = request.av1;
+    if request.av1 {
+        options.codec = CodecArg::Av1;
+    }
+    let ultra_bitrate_override = if options.ultra && request.bitrate_bps.is_none() {
+        let fps = f64::from(request.quality.fps);
+        Some(ultra_bitrate_bps(auto_bitrate_bps(1920, 1080, fps)))
+    } else {
+        None
+    };
     options.size = None;
     options.height_choice = Some(request.quality.height);
     options.fps = FrameRate::new(request.quality.fps, 1)?;
     options.bitrate_auto = request.bitrate_bps.is_none();
-    options.bitrate =
+    options.bitrate = ultra_bitrate_override.unwrap_or_else(|| {
         request
             .bitrate_bps
-            .unwrap_or(auto_bitrate_bps(1920, 1080, options.fps.as_f64()));
+            .unwrap_or(auto_bitrate_bps(1920, 1080, options.fps.as_f64()))
+    });
     options.duration = 0;
     options.warmup = 0;
     options.stats_interval = 1;
@@ -120,6 +140,39 @@ pub fn options_from_request(request: StartRequest) -> Result<Options> {
 }
 
 #[cfg(test)]
+mod options_from_request_tests {
+    use super::options_from_request;
+    use crate::options::CodecArg;
+    use madscreen_ipc::{Quality, SourceSpec, StartRequest};
+
+    #[test]
+    fn request_av1_sets_codec_and_preference() -> anyhow::Result<()> {
+        let mut request = StartRequest {
+            source: SourceSpec::Picker,
+            quality: Quality {
+                height: 1080,
+                fps: 60,
+            },
+            bitrate_bps: None,
+            livekit: None,
+            cloudflare: None,
+            audio: None,
+            ultra: false,
+            av1: false,
+        };
+        let default_opts = options_from_request(request.clone())?;
+        assert!(matches!(default_opts.codec, CodecArg::H264));
+        assert!(!default_opts.av1_preferred);
+
+        request.av1 = true;
+        let av1_opts = options_from_request(request)?;
+        assert!(matches!(av1_opts.codec, CodecArg::Av1));
+        assert!(av1_opts.av1_preferred);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod transport_tests {
     use super::*;
 
@@ -155,6 +208,36 @@ mod transport_tests {
         assert!(options.audio_system);
         assert!(options.audio_pids.is_empty());
         assert_eq!(options.cf_channel.as_deref(), Some("channel"));
+        Ok(())
+    }
+
+    #[test]
+    fn ultra_1080p60_raises_auto_bitrate_to_16m_and_non_ultra_stays_default() -> Result<()> {
+        let base = serde_json::json!({
+            "source": { "kind": "monitor", "index": 0 },
+            "quality": { "height": 1080, "fps": 60 },
+        });
+        let normal = options_from_request(serde_json::from_value(base.clone())?)?;
+        assert!(!normal.ultra);
+        assert!(normal.bitrate_auto);
+        assert_eq!(
+            normal.bitrate,
+            madscreen_ipc::resolution::REFERENCE_BITRATE_BPS
+        );
+
+        let mut ultra_json = base;
+        ultra_json["ultra"] = serde_json::json!(true);
+        let ultra = options_from_request(serde_json::from_value(ultra_json)?)?;
+        assert!(ultra.ultra);
+        assert!(ultra.bitrate_auto);
+        assert_eq!(ultra.bitrate, 16_000_000);
+
+        let r720 = auto_bitrate_bps(1280, 720, 60.0);
+        let r1080 = auto_bitrate_bps(1920, 1080, 60.0);
+        let r1440 = auto_bitrate_bps(2560, 1440, 60.0);
+        assert_eq!((r720, ultra_bitrate_bps(r720)), (6_200_000, 7_100_000));
+        assert_eq!((r1080, ultra_bitrate_bps(r1080)), (14_000_000, 16_000_000));
+        assert_eq!((r1440, ultra_bitrate_bps(r1440)), (24_900_000, 28_500_000));
         Ok(())
     }
 }
@@ -269,6 +352,7 @@ mod session {
             config: &madscreen_encode::EncoderConfig,
             plan: Option<&madscreen_ipc::OutputPlan>,
             encoder: madscreen_encode::backend::BackendKind,
+            av1_fallback: bool,
         ) -> Result<()> {
             let source = match &options.source {
                 Source::Synthetic => "synthetic".into(),
@@ -302,6 +386,15 @@ mod session {
                 fps_target: config.fps.as_f64(),
                 bitrate_target_bps: config.bitrate_bps,
                 publishing: options.publishing(),
+                codec: Some(
+                    match config.codec {
+                        madscreen_encode::VideoCodec::Av1 => "av1",
+                        madscreen_encode::VideoCodec::Hevc => "hevc",
+                        madscreen_encode::VideoCodec::H264 => "h264",
+                    }
+                    .into(),
+                ),
+                av1_fallback,
             })
         }
         pub fn status(

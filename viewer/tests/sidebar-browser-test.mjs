@@ -46,8 +46,8 @@ export async function checkSidebar({ evaluate, send, viewport, output }) {
       if (count === 14) assert.ok(layout.scrolls, JSON.stringify(layout));
       assert.deepEqual(layout.titlebar.slice(0, 4), [336, 0, width, 36]);
       assert.ok(layout.titlebar[4] > 0);
-      // Guias verticais de telas 05 e 06. Na janela menor o cartão mantém a distância ao rodapé.
-      const expectedAnchors = [18, 78, 126, count === 4 ? 152 : 196, height - 177];
+      // Medido nos PNGs 05 e 06: canal selecionado em y=154; com 14 canais, o primeiro canal em y=202.
+      const expectedAnchors = [18, 78, 126, count === 4 ? 154 : 202, height - 177];
       assert.ok(layout.anchors.every((anchor, index) => Math.abs(anchor - expectedAnchors[index]) <= 4),
         JSON.stringify({ width, count, anchors: layout.anchors, expectedAnchors }));
       layouts.push({ width, height, channels: count, ...layout });

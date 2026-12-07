@@ -10,8 +10,10 @@ pub mod diagnostics;
 pub mod privacy;
 pub mod resolution;
 pub mod source_identity;
+pub mod upload;
 
 pub use resolution::{EncoderLimits, OutputOption, OutputPlan, PlanError};
+pub use upload::{UploadCapDecision, UploadRecommendation, plan_ultra_cap};
 
 /// Versão do protocolo; o engine a anuncia em `Event::Ready`.
 pub const PROTOCOL_VERSION: u32 = 4;
@@ -98,6 +100,9 @@ pub struct SourceList {
     /// (AMF/QuickSync/x264 com readback); ausente em engine anterior.
     #[serde(default)]
     pub nvenc_available: Option<bool>,
+    /// A NVENC da GPU padrão codifica AV1. Ausente em engine anterior.
+    #[serde(default)]
+    pub nvenc_av1_available: Option<bool>,
     /// PCI vendor da GPU padrão (0x8086 Intel, 0x1002 AMD, 0x10de NVIDIA); decide o
     /// backend previsto sem NVENC. Ausente em engine anterior ou se a consulta falhar.
     #[serde(default)]
@@ -185,6 +190,12 @@ pub struct StartRequest {
     /// Áudio por aplicativo ou do PC todo, nos transportes Cloudflare e LiveKit.
     #[serde(default)]
     pub audio: Option<AudioRequest>,
+    /// Ativa o modo Ultraqualidade quando suportado pelo encoder; ausente/false preserva o padrão.
+    #[serde(default)]
+    pub ultra: bool,
+    /// Prefere AV1 (NVENC). Sem AV1 na GPU, o transmissor usa H.264. Ausente/false = H.264.
+    #[serde(default)]
+    pub av1: bool,
 }
 
 /// App → engine.
@@ -252,6 +263,12 @@ pub enum Event {
         fps_target: f64,
         bitrate_target_bps: u32,
         publishing: bool,
+        /// Codec efetivo ("av1" | "h264"); ausente em engines antigos.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        codec: Option<String>,
+        /// Verdadeiro quando pediu AV1 e iniciou em H.264.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        av1_fallback: bool,
     },
     /// Amostra de 1 s.
     Status {
@@ -293,6 +310,7 @@ pub enum ErrorCode {
     Encode,
     Transport,
     Unsupported,
+    Av1Unavailable,
 }
 
 /// Texto copiável de uma falha de publicação. O `Display` é o resumo; o SDP fica só em `body`.
@@ -337,6 +355,42 @@ pub fn read_line<T: for<'de> Deserialize<'de>>(
 mod encoder_tests {
     use super::*;
     #[test]
+    fn start_ultra_is_additive() -> Result<(), serde_json::Error> {
+        let legacy = r#"{"cmd":"start","source":{"kind":"picker"},"quality":{"height":1080,"fps":60},"bitrate_bps":null,"livekit":null}"#;
+        let mut request = match serde_json::from_str::<Command>(legacy)? {
+            Command::Start(request) => request,
+            _ => unreachable!(),
+        };
+        assert!(!request.ultra);
+        request.ultra = true;
+        let encoded = serde_json::to_string(&Command::Start(request.clone()))?;
+        assert_eq!(
+            serde_json::from_str::<Command>(&encoded)?,
+            Command::Start(request)
+        );
+        assert!(matches!(
+            serde_json::from_str::<Command>(&encoded)?,
+            Command::Start(StartRequest { ultra: true, .. })
+        ));
+        Ok(())
+    }
+    #[test]
+    fn start_av1_is_additive() -> Result<(), serde_json::Error> {
+        let legacy = r#"{"cmd":"start","source":{"kind":"picker"},"quality":{"height":1080,"fps":60},"bitrate_bps":null,"livekit":null}"#;
+        let mut request = match serde_json::from_str::<Command>(legacy)? {
+            Command::Start(request) => request,
+            _ => unreachable!(),
+        };
+        assert!(!request.av1);
+        request.av1 = true;
+        let encoded = serde_json::to_string(&Command::Start(request.clone()))?;
+        assert!(matches!(
+            serde_json::from_str::<Command>(&encoded)?,
+            Command::Start(StartRequest { av1: true, .. })
+        ));
+        Ok(())
+    }
+    #[test]
     fn diagnostic_probe_is_explicit_and_reports_unavailable_clock() -> Result<(), serde_json::Error>
     {
         let probe: Command = serde_json::from_str(r#"{"cmd":"diagnostic_probe","sequence":7}"#)?;
@@ -360,14 +414,38 @@ mod encoder_tests {
     {
         let mut json = serde_json::json!({"event":"started", "source":"monitor:0", "width":1280, "height":720, "fps_target":60.0, "bitrate_target_bps":8_000_000, "publishing":true});
         let legacy: Event = serde_json::from_value(json.clone())?;
-        assert!(matches!(legacy, Event::Started { encoder: None, .. }));
+        assert!(matches!(
+            legacy,
+            Event::Started {
+                encoder: None,
+                codec: None,
+                av1_fallback: false,
+                ..
+            }
+        ));
         for name in ["NVIDIA NVENC", "AMD AMF", "Intel QuickSync", "CPU (x264)"] {
             json["encoder"] = name.into();
+            json["codec"] = "h264".into();
+            json["av1_fallback"] = true.into();
             let event: Event = serde_json::from_value(json.clone())?;
             let encoded = serde_json::to_value(&event)?;
             assert_eq!(encoded["encoder"], name);
-            assert!(matches!(event, Event::Started { encoder: Some(value), .. } if value == name));
+            assert_eq!(encoded["codec"], "h264");
+            assert_eq!(encoded["av1_fallback"], true);
+            assert!(matches!(
+                event,
+                Event::Started {
+                    encoder: Some(value),
+                    codec: Some(codec),
+                    av1_fallback: true,
+                    ..
+                } if value == name && codec == "h264"
+            ));
         }
+        assert_eq!(
+            serde_json::to_value(ErrorCode::Av1Unavailable)?,
+            "av1_unavailable"
+        );
         let legacy_error: Event = serde_json::from_value(serde_json::json!({
             "event": "error",
             "code": "transport",
