@@ -197,7 +197,6 @@ export const estimateBitrate = (width: number, height: number, fps: number) =>
 export const getPublisherDiagnostics = () => invoke<{ schema: number; app_version: string; samples: { ultra_tuning?: { active: boolean; reason: string } | null; [key: string]: unknown }[] }>("get_publisher_diagnostics");
 export const getState = () => invoke<ShareState>("get_state");
 export const getSettings = () => invoke<Settings>("get_settings");
-export const saveSettings = (settings: Settings) => invoke<void>("save_settings", { settings });
 /** Compartilha pelo SFU da Cloudflare; sem `url`/`token` o engine usa MADSCREEN_CF_URL/TOKEN. */
 export const startShareCloudflare = (
   height: number,

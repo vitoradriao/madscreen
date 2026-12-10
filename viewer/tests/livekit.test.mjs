@@ -345,12 +345,20 @@ test("WatchSession usa a mesma mídia/volume/heartbeat no LiveKit sem SDP nem IC
   try {
     await session.negotiate();
     const room=roomOf();
-    room.emit(RoomEvent.TrackSubscribed,track("video"),publication("video"),{identity:"p-a"});
+    const firstVideo = track("video");
+    room.emit(RoomEvent.TrackSubscribed,firstVideo,publication("video"),{identity:"p-a"});
     room.emit(RoomEvent.TrackSubscribed,track("audio"),publication("audio"),{identity:"p-a"});
     assert.equal(video.volume,0.42);
     assert.equal(video.srcObject.getVideoTracks().length,1);
     assert.equal(video.srcObject.getAudioTracks().length,1);
     assert.ok(states.includes("playing")); assert.deepEqual(audio,[true]);
+    room.emit(RoomEvent.TrackUnsubscribed, firstVideo);
+    video.readyState = 0;
+    room.emit(RoomEvent.TrackSubscribed, track("video", "replacement"), publication("video"), {identity:"p-a"});
+    assert.equal(states.at(-1), "connecting");
+    video.readyState = 2;
+    video.dispatchEvent(new Event("loadeddata"));
+    assert.equal(states.at(-1), "playing", "a faixa substituta volta a tocar na mesma sessão");
     await session.heartbeat();
     await session.setPreferredRid("h");
     await assert.rejects(session.setPreferredRid("l"));

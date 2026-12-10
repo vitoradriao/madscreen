@@ -481,7 +481,6 @@ try {
       formatCalls.push({ command, args });
       if (command === 'get_settings') return { quality_height: 1080, quality_fps: 60, software_video_decode: false, av1_enabled: av1Saved };
       if (command === 'list_monitors') return { windows: [], monitors: [], nvenc_available: true, nvenc_av1_available: av1Available };
-      if (command === 'save_settings') return null;
       return null;
     }};
     const fmtUpdates = createUpdateController({ check: async () => null, prepareInstall: async () => {} });
@@ -496,15 +495,15 @@ try {
     if (av1Available && !av1Saved) {
       check(h264Radio.checked && !av1Radio.checked && !av1Radio.disabled && av1NoteEl.hidden && av1ReasonEl.hidden, `${label}: H.264 marcado e AV1 disponível`);
       av1Radio.checked = true; av1Radio.dispatchEvent(new Event('change')); await flush();
-      const savedCall = formatCalls.findLast(c => c.command === 'save_settings');
-      check(savedCall?.args?.settings?.av1_enabled === true && !av1NoteEl.hidden, `${label}: trocar para AV1 salva e exibe nota`);
+      const savedCall = formatCalls.findLast(c => c.command === 'set_av1_enabled');
+      check(savedCall?.args?.enabled === true && !av1NoteEl.hidden, `${label}: trocar para AV1 salva e exibe nota`);
     } else if (av1Available && av1Saved) {
       check(av1Radio.checked && !h264Radio.checked && !av1NoteEl.hidden, `${label}: AV1 marcado com nota`);
       h264Radio.checked = true; h264Radio.dispatchEvent(new Event('change')); await flush();
-      const savedCall = formatCalls.findLast(c => c.command === 'save_settings');
-      check(savedCall?.args?.settings?.av1_enabled === false && av1NoteEl.hidden, `${label}: voltar para H.264 salva e oculta nota`);
+      const savedCall = formatCalls.findLast(c => c.command === 'set_av1_enabled');
+      check(savedCall?.args?.enabled === false && av1NoteEl.hidden, `${label}: voltar para H.264 salva e oculta nota`);
     } else {
-      check(h264Radio.checked && !av1Radio.checked && av1Radio.disabled && av1Radio.getAttribute('aria-disabled') === 'true' && av1Radio.getAttribute('aria-describedby') === 'video-format-av1-reason' && !av1ReasonEl.hidden && !formatCalls.some(c => c.command === 'save_settings'), `${label}: exibe H.264 sem regravar preferência e mostra motivo`);
+      check(h264Radio.checked && !av1Radio.checked && av1Radio.disabled && av1Radio.getAttribute('aria-disabled') === 'true' && av1Radio.getAttribute('aria-describedby') === 'video-format-av1-reason' && !av1ReasonEl.hidden && !formatCalls.some(c => c.command === 'set_av1_enabled'), `${label}: exibe H.264 sem regravar preferência e mostra motivo`);
     }
     fmtSettings.dispose?.(); fmtUpdates.dispose(); fmtSettings.root.remove();
   }

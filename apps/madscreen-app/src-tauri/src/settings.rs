@@ -1,6 +1,10 @@
 //! Configurações do app em JSON na pasta de configuração do usuário.
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 use tauri::{AppHandle, Manager};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -47,19 +51,55 @@ fn path(app: &AppHandle) -> Result<PathBuf, String> {
 pub fn load(app: &AppHandle) -> Settings {
     path(app)
         .ok()
-        .and_then(|p| fs::read(p).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|p| read_file(&p).ok())
         .unwrap_or_default()
 }
 
-pub fn save(app: &AppHandle, settings: &Settings) -> Result<(), String> {
-    let json = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
-    fs::write(path(app)?, json).map_err(|e| format!("falha ao gravar configurações: {e}"))
+fn read_file(path: &Path) -> io::Result<Settings> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn update(app: &AppHandle, edit: impl FnOnce(&mut Settings)) -> Result<(), String> {
+    update_file(&path(app)?, edit).map_err(|e| format!("falha ao atualizar configurações: {e}"))
+}
+
+fn update_file(path: &Path, edit: impl FnOnce(&mut Settings)) -> io::Result<()> {
+    static WRITER: Mutex<()> = Mutex::new(());
+    let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut settings = read_file(path)?;
+    edit(&mut settings);
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    serde_json::to_writer_pretty(tmp.as_file_mut(), &settings)?;
+    tmp.persist(path)?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_preference_changes_keep_each_field() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("settings.json");
+        fs::write(&path, br#"{"quality_height":720}"#)?;
+        std::thread::scope(|scope| -> io::Result<()> {
+            let codec = scope.spawn(|| update_file(&path, |saved| saved.av1_enabled = true));
+            update_file(&path, |saved| saved.software_video_decode = true)?;
+            codec
+                .join()
+                .map_err(|_| io::Error::other("thread de teste interrompida"))?
+        })?;
+        let saved: Settings = serde_json::from_slice(&fs::read(&path)?)?;
+        assert!(saved.av1_enabled && saved.software_video_decode);
+        assert_eq!(saved.quality_height, 720);
+        Ok(())
+    }
 
     #[test]
     fn existing_preferences_keep_hardware_decode_until_opt_in() -> Result<(), serde_json::Error> {

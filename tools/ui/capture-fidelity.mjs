@@ -338,7 +338,7 @@ try {
   await until("document.querySelector('.pk-card img')", "Seletor de fontes não abriu");
   await evaluate(`document.querySelector('.pk-card img').decode()`);
   await evaluate(`document.querySelector('.pk-card').click()`);
-  await until("document.querySelector('.share-test-status')?.textContent?.startsWith('Dá para') && [...document.querySelectorAll('.pk-side .share-metric .share-value')].every(node => node.textContent !== '—')", "Medição da conexão não apareceu");
+  await until("document.querySelector('.pk-side .share-test-status')?.textContent?.startsWith('O envio medido') && [...document.querySelectorAll('.pk-side .share-metric .share-value')].every(node => node.textContent !== '—')", "Medição da conexão não apareceu");
   await capture("10-compartilhar-tela.png");
   await evaluate(`document.querySelector('.pk-close').click()`);
   await until("!document.querySelector('.pk-overlay')", "Seletor de fontes não fechou");

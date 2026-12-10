@@ -606,24 +606,29 @@ export function createShareView(navigation: { onBack?(): void; onOpen?(): void; 
   function syncConnection(): void {
     if (disposed) return;
     const live = phase === "live" && !!latestState;
-    const available = (live ? latestState?.available_bitrate_bps ?? 0 : 0) || probe?.upload_bps || 0;
+    const available = live ? latestState?.available_bitrate_bps ?? 0 : probe?.upload_bps ?? 0;
     const use = live ? latestState?.bitrate_bps ?? 0 : effectivePlannedBitrateBps();
-    const rtt = live ? latestState?.rtt_ms ?? probe?.rtt_ms ?? null : probe?.rtt_ms ?? null;
+    const rtt = live ? latestState?.rtt_ms ?? null : probe?.rtt_ms ?? null;
     const withUnit = (node: HTMLElement, value: string, unit: string) => node.replaceChildren(value, el("small", { class: "share-unit", textContent: ` ${unit}` }));
     if (available > 0) withUnit(connectionAvailable, mbps(available), "Mb/s"); else connectionAvailable.textContent = "—";
     if (use > 0) withUnit(connectionUse, mbps(use), "Mb/s"); else connectionUse.textContent = "—";
     if (rtt != null) withUnit(connectionRtt, rtt.toFixed(0), "ms"); else connectionRtt.textContent = "—";
     const ultraActive = ultraEnabled && gpuInfo?.nvenc_available !== false;
-    const lowUpload = !live && !probePending && !!probe && probe.upload_bps > 0 && probe.upload_bps < 10_000_000 && ultraActive && !ultraWarnDismissed;
+    const belowUltraMinimum = ultraActive && available > 0 && available < 10_000_000;
+    const lowUpload = !live && !probePending && belowUltraMinimum && !ultraWarnDismissed;
     connectionTest.classList.toggle("is-ultra-warn", lowUpload);
     ultraWarn.hidden = !lowUpload;
     if (lowUpload && probe) {
       ultraWarnText.textContent = `Seu envio está em ${mbps(probe.upload_bps)} Mb/s. A Ultraqualidade pede pelo menos 10, e a imagem pode travar.`;
     }
-    connectionStatus.textContent = live ? "Medição da live atual"
-      : probePending ? "Testando a conexão…"
-        : probe ? (ultraActive ? `Dá para ${height}p${fps} em Ultra` : `Dá para ${height}p a ${fps} quadros`) : "Sem medição antes da live";
-    retest.disabled = probePending || phase === "starting" || phase === "stopping";
+    if (live) connectionStatus.textContent = "Medição da live atual";
+    else if (probePending) connectionStatus.textContent = "Testando a conexão…";
+    else if (!probe) connectionStatus.textContent = "Sem medição antes da live";
+    else if (use <= 0) connectionStatus.textContent = "Envio medido";
+    else if (belowUltraMinimum) connectionStatus.textContent = "O envio medido está abaixo do recomendado para Ultra";
+    else connectionStatus.textContent = available >= use
+      ? "O envio medido comporta a taxa escolhida" : "O envio medido está abaixo da taxa escolhida";
+    retest.disabled = probePending || phase !== "idle";
   }
   function syncSummary() {
     const active = phase !== "idle" || changing;
@@ -897,6 +902,19 @@ export function createShareView(navigation: { onBack?(): void; onOpen?(): void; 
     }
   }
 
+  async function startSelectedShare(source: PickedSource, target: ShareTarget, consentToken: string | undefined, signal: AbortSignal) {
+    const av1 = gpuInfo?.nvenc_av1_available === true && (await getSettings()).av1_enabled === true;
+    if (disposed || signal.aborted) return;
+    await revalidate(source, signal);
+    if (disposed || signal.aborted || targetKey(channel) !== targetKey(target) || !client.session || client.session.token !== consentToken) return;
+    confirmedSound = soundChoice(source);
+    activeDestination = target;
+    liveUltra = ultraEnabled && gpuInfo?.nvenc_available !== false;
+    await startShareCloudflare(height, fps, source, WORKER_URL, client.token, source.audio,
+      "sessionId" in target ? undefined : target.channelId, fpsEdited,
+      "sessionId" in target ? target.sessionId : undefined, liveUltra, av1);
+  }
+
   async function prepareSource() {
     if (disposed || preparing || phase !== "idle" || changing) return;
     const operation = new AbortController();
@@ -932,12 +950,7 @@ export function createShareView(navigation: { onBack?(): void; onOpen?(): void; 
       const target = channel;
       if (!target) throw new Error("Escolha um amigo online ou um canal antes de transmitir.");
       if (!client.session) throw new Error("Entre na sua conta para transmitir.");
-      confirmedSound = soundChoice(source);
-      activeDestination = target;
-      await revalidate(source,operation.signal);
-      if(disposed||operation.signal.aborted||targetKey(channel)!==targetKey(target)||!client.session||client.session.token!==consentToken)return;
-      liveUltra = ultraEnabled && gpuInfo?.nvenc_available !== false;
-      await startShareCloudflare(height, fps, source, WORKER_URL, client.token, source.audio, "sessionId" in target ? undefined : target.channelId, fpsEdited, "sessionId" in target ? target.sessionId : undefined, liveUltra, savedSettings?.av1_enabled === true && gpuInfo?.nvenc_av1_available === true);
+      await startSelectedShare(source, target, consentToken, operation.signal);
     } catch (error) {
       if (!disposed && !operation.signal.aborted) {
         retryStart = !!selectedSource;
@@ -1005,12 +1018,7 @@ export function createShareView(navigation: { onBack?(): void; onOpen?(): void; 
         syncControls();
         await pendingOptions;
         if (disposed || operation.signal.aborted) return;
-        await revalidate(source,operation.signal);
-        if(disposed||operation.signal.aborted||targetKey(channel)!==targetKey(target)||!client.session||client.session.token!==consentToken)return;
-        confirmedSound = soundChoice(source);
-        activeDestination = target;
-        liveUltra = ultraEnabled && gpuInfo?.nvenc_available !== false;
-        await startShareCloudflare(height, fps, source, WORKER_URL, client.token, source.audio, "sessionId" in target ? undefined : target.channelId, fpsEdited, "sessionId" in target ? target.sessionId : undefined, liveUltra, savedSettings?.av1_enabled === true && gpuInfo?.nvenc_av1_available === true);
+        await startSelectedShare(source, target, consentToken, operation.signal);
       }
     } catch (error) {
       if (!disposed && !operation.signal.aborted) {

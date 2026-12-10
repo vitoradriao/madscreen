@@ -12,16 +12,17 @@ export async function checkShareFlow(check: (condition: unknown, name: string) =
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { copiedDiagnostic = text; } } });
   client.session = { token: "flow-fixture", exp: 9999999999, user: { id: "host", username: "host", displayName: "Host", avatar: null } };
   const starts: any[] = [];
+  let av1Preference = false;
   const privacy: any[] = [];
   let stops = 0;
   const endingCommands: string[] = [];
   let backs = 0, minimizations = 0, watched = "";
   const destination = { serverId: "server", serverName: "Teste", channelId: "channel", channelName: "Geral" };
   (window as any).__TAURI_INTERNALS__ = { metadata: { currentWindow: { label: "main" } }, invoke: async (command: string, args: any) => {
-    if (command === "get_settings") return { quality_height: 1080, quality_fps: 60 };
+    if (command === "get_settings") return { quality_height: 1080, quality_fps: 60, av1_enabled: av1Preference };
     if (command === "list_sources" || command === "list_monitors") return {
       windows: [{ hwnd: 456, title: "Fonte do fluxo", process: "fixture.exe", width: 1920, height: 1080, icon_png_base64: null, thumbnail_png_base64: null }],
-      monitors: [{ index: 0, name: "Tela de teste", width: 1920, height: 1080, primary: true, thumbnail_png_base64: null }], encoder: null,
+      monitors: [{ index: 0, name: "Tela de teste", width: 1920, height: 1080, primary: true, thumbnail_png_base64: null }], encoder: null, nvenc_av1_available: true,
     };
     if (command === "list_audio_apps") return [{ pid: 12, display_name: "Som do teste", process_name: "fixture.exe", active: true, peak: 1 }];
     if (command === "estimate_bitrate") return args.height <= 720 ? 6_200_000 : 14_000_000;
@@ -68,7 +69,9 @@ export async function checkShareFlow(check: (condition: unknown, name: string) =
     check(document.activeElement === document.querySelector('.pk-audio input'), "Alterar Som do PC todo mantém o foco no controle e dentro do seletor");
     check(document.querySelector('.pk-foot')?.textContent?.includes("Nada aparece por cima do seu jogo"), "Rodapé do painel explica a tela de pausa");
     (window as any).pickerMarkedHtml=document.querySelector('.pk-overlay')!.outerHTML;
+    av1Preference = true;
     go().click();await flush();
+    check(starts[0]?.av1 === true, "Ir ao vivo usa o AV1 salvo depois de abrir a tela");
     check(starts.length === 1 && starts[0].source.kind === "monitor" && starts[0].audio.system === true && starts[0].channelId === "channel"
       && starts[0].height === 1080 && starts[0].fps === 60, "Ir ao vivo transmite fonte, som, qualidade e canal escolhidos usando contrato existente");
     const diagnosticButton=button('Copiar diagnóstico da transmissão');
@@ -84,7 +87,9 @@ export async function checkShareFlow(check: (condition: unknown, name: string) =
     button("Trocar fonte ou som").click();await flush();
     document.querySelector<HTMLButtonElement>('.pk-close')!.click();await flush();
     check(view.root.textContent?.includes("Tela 1") && view.root.textContent?.includes("Som do PC todo"), "Cancelar troca antes de iniciar preserva fonte e escolha de som");
+    av1Preference = false;
     button("Tentar novamente").click();await flush();
+    check(starts[1]?.av1 === false, "Tentar novamente usa a troca mais recente para H.264");
     check(starts.length === 2 && starts[1].source.kind === "monitor" && starts[1].audio.system === true && starts[1].channelId === "channel",
       "Nova tentativa usa a fonte, o som e o canal revisados");
     const liveState: any = { phase:"live", session_id:1, width:1280, height:720, source_width:1920, source_height:1080,
@@ -273,8 +278,11 @@ export async function checkShareFlow(check: (condition: unknown, name: string) =
         .find(item => item.querySelector(".res-title")?.textContent === label)!;
       radio("720p").click(); await flush();
       check(metrics().includes("6,2"), "Trocar para 720p recalcula Esta live usa para 6,2 Mb/s");
+      const probeStatus = () => document.querySelector(".pk-side .share-test-status")?.textContent;
+      check(probeStatus()?.includes("comporta"), "O envio medido comporta a taxa de 720p");
       radio("1080p").click(); await flush();
       check(metrics().includes("14,0"), "Trocar para 1080p recalcula Esta live usa para 14,0 Mb/s");
+      check(probeStatus()?.includes("abaixo"), "O mesmo envio fica abaixo da taxa de 1080p");
       const ultraInput = document.querySelector<HTMLInputElement>("#share-ultra-toggle")!;
       ultraInput.click(); await flush();
       const warn = document.querySelector<HTMLElement>(".share-ultra-warn")!;
@@ -287,13 +295,18 @@ export async function checkShareFlow(check: (condition: unknown, name: string) =
       check(document.querySelector(".pk-side .share-test .share-metrics")?.textContent?.includes("16,0"), "Esta live usa mostra 16,0 Mb/s com Ultra ligado");
       radio("720p").click(); await flush();
       check(metrics().includes("7,1"), "Ultra em 720p recalcula Esta live usa para 7,1 Mb/s");
+      check(probeStatus()?.includes("abaixo do recomendado para Ultra"), "720p em Ultra ainda informa o mínimo recomendado de envio");
       radio("1080p").click(); await flush();
       check(metrics().includes("16,0"), "Voltar a 1080p em Ultra recalcula Esta live usa para 16,0 Mb/s");
       check(ultraBitrateBps(6_200_000) === 7_100_000 && ultraBitrateBps(14_000_000) === 16_000_000 && ultraBitrateBps(24_900_000) === 28_500_000, "Paridade Ultra TS/Rust para 720p60, 1080p60 e 1440p60");
+      const testPanel = document.querySelector<HTMLElement>(".pk-side .share-test")!;
       goBtn.click(); await flush();
       check(starts.at(-1)?.ultra === true, "Ligar Ultra envia ultra:true ao engine");
       ultraFlowView.update({ phase: "live", session_id: 21, width: 1920, height: 1080, source_width: 1920, source_height: 1080, fps: 60, fps_target: 60, bitrate_bps: 16_000_000, bitrate_target_bps: 16_000_000, publishing: true, publishing_connected: true, source: "Fonte do fluxo", encoder: "NVENC", audio_active: 1, level: 42, profile_level_id: "42e02a", message: null, message_is_error: false, diagnostic: null }); await flush();
       const livePill = ultraFlowView.root.querySelector<HTMLElement>(".share-live-top .ultra-pill")!;
+      const liveMetrics = testPanel.querySelectorAll(".share-value");
+      check(liveMetrics[0]?.textContent === "—" && liveMetrics[2]?.textContent === "—" && testPanel.querySelector("button")?.disabled,
+        "Live sem telemetria deixa envio e atraso indisponíveis e desativa o teste de upload");
       check(!livePill.hidden && ultraFlowView.root.querySelector<HTMLElement>(".share-health")!.textContent?.includes("1080p Ultra"), "Tela 11 exibe pílula Ultra e Quadros 1080p Ultra em live Ultra");
     } finally { ultraFlowView.dispose?.(); ultraFlowView.root.remove(); performance.now = prevNow; window.fetch = prevFetch; }
 

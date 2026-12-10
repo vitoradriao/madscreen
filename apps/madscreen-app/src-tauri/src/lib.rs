@@ -64,9 +64,7 @@ fn get_settings(app: AppHandle) -> Settings {
 
 #[tauri::command]
 fn hide_to_tray(app: AppHandle) -> Result<(), String> {
-    let mut current = settings::load(&app);
-    current.tray_notice_seen = true;
-    settings::save(&app, &current)?;
+    settings::update(&app, |s| s.tray_notice_seen = true)?;
     if let Some(window) = app.get_webview_window("main") {
         if tray::available(&app) {
             window.hide()
@@ -80,9 +78,7 @@ fn hide_to_tray(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn set_software_video_decode(app: AppHandle, enabled: bool) -> Result<(), String> {
-    let mut current = settings::load(&app);
-    current.software_video_decode = enabled;
-    settings::save(&app, &current)
+    settings::update(&app, |s| s.software_video_decode = enabled)
 }
 
 /// O updater encerra o processo diretamente no Windows; libere o sidecar antes.
@@ -95,10 +91,8 @@ async fn prepare_update_install(app: AppHandle, engine: State<'_, Engine>) -> Re
 }
 
 #[tauri::command]
-fn save_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
-    let mut settings = settings;
-    settings.tray_notice_seen = settings::load(&app).tray_notice_seen;
-    settings::save(&app, &settings)
+fn set_av1_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    settings::update(&app, |s| s.av1_enabled = enabled)
 }
 
 /// Compartilha pelo SFU da Cloudflare (Worker de sinalizaÃ§Ã£o). `url`/`token` vÃªm da sessÃ£o do
@@ -155,12 +149,12 @@ fn start_share_cloudflare(
     av1: Option<bool>,
 ) -> Result<(), String> {
     window_guard::validate(&app, &source, selection_id)?;
-    let mut saved = settings::load(&app);
-    saved.quality_height = height;
-    saved.quality_fps = fps;
-    saved.quality_fps_chosen |= fps_chosen == Some(true);
-    saved.ultra_enabled = ultra.unwrap_or(false);
-    let _ = settings::save(&app, &saved);
+    let _ = settings::update(&app, |saved| {
+        saved.quality_height = height;
+        saved.quality_fps = fps;
+        saved.quality_fps_chosen |= fps_chosen == Some(true);
+        saved.ultra_enabled = ultra.unwrap_or(false);
+    });
     engine.start(
         &app,
         build_cloudflare_start_request(
@@ -205,11 +199,11 @@ async fn change_share(
     .await
     .map_err(|error| format!("falha ao alterar o compartilhamento: {error}"))??;
     if applied {
-        let mut saved = settings::load(&app);
-        saved.quality_height = height;
-        saved.quality_fps = fps;
-        saved.quality_fps_chosen |= fps_chosen == Some(true);
-        let _ = settings::save(&app, &saved);
+        let _ = settings::update(&app, |saved| {
+            saved.quality_height = height;
+            saved.quality_fps = fps;
+            saved.quality_fps_chosen |= fps_chosen == Some(true);
+        });
     }
     Ok(())
 }
@@ -374,7 +368,7 @@ pub fn run() {
             get_settings,
             hide_to_tray,
             prepare_update_install,
-            save_settings,
+            set_av1_enabled,
             start_share_cloudflare,
             change_share,
             list_sources,

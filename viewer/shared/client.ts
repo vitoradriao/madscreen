@@ -824,6 +824,7 @@ export class WatchSession {
 
   private observeFirstFrame(signal: AbortSignal): void {
     this.frameCleanup?.();
+    this.framePresented = false;
     const video = this.video;
     const current = (): boolean => !signal.aborted && !this.stopped && video.srcObject === this.stream;
     let callback: number | null = null;

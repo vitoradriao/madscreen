@@ -1,6 +1,6 @@
 import { createShortcutSettings } from "./shortcuts";
 import { icon, type IconName } from "@shared/icons";
-import { errorText, getSettings, listMonitors, saveSettings, type Settings } from "../api";
+import { errorText, getSettings, listMonitors } from "../api";
 import { banner, el, segmented, svg, type View } from "../dom";
 import { currentTheme, getAppearance, setAppearance, setTheme, type Appearance, type Theme } from "@shared/theme";
 import { avatar, passwordInput } from "@shared/ui";
@@ -108,7 +108,8 @@ export function createSettingsView(onLogout: () => Promise<void>, updates: Updat
     } finally { if (!disposed) softwareDecode.disabled = false; }
   });
 
-  let savedSettings: Settings | null = null;
+  let av1Enabled = false;
+  let savingFormat = false;
   let av1Available = false;
   const videoFormatStatus = el("div", { class: "alerts" });
   const h264Input = el("input", { type: "radio", name: "video-format", value: "h264", checked: true });
@@ -135,11 +136,12 @@ export function createSettingsView(onLogout: () => Promise<void>, updates: Updat
     svg(icon("info", "sm")), "Quem assiste num navegador sem AV1 vê um aviso pedindo para você trocar para H.264.");
   const syncVideoFormat = (): void => {
     const canUseAv1 = av1Available;
-    const av1Checked = canUseAv1 && savedSettings?.av1_enabled === true;
+    const av1Checked = canUseAv1 && av1Enabled;
     h264Input.checked = !av1Checked;
     av1Input.checked = av1Checked;
-    av1Input.disabled = !canUseAv1;
-    av1Input.setAttribute("aria-disabled", String(!canUseAv1));
+    h264Input.disabled = savingFormat;
+    av1Input.disabled = !canUseAv1 || savingFormat;
+    av1Input.setAttribute("aria-disabled", String(av1Input.disabled));
     if (canUseAv1) {
       av1Input.removeAttribute("aria-describedby");
       av1Card.removeAttribute("aria-disabled");
@@ -154,32 +156,26 @@ export function createSettingsView(onLogout: () => Promise<void>, updates: Updat
     av1Note.hidden = !av1Checked;
   };
   syncVideoFormat();
-  Promise.all([
-    getSettings().then(settings => {
-      if (disposed) return;
-      savedSettings = settings;
-      syncVideoFormat();
-    }).catch(() => undefined),
-    listMonitors().then(sources => {
-      if (disposed) return;
-      av1Available = sources.nvenc_av1_available === true;
-      syncVideoFormat();
-    }).catch(() => undefined),
-  ]);
+  void Promise.all([getSettings(), listMonitors()]).then(([settings, sources]) => {
+    if (disposed) return;
+    av1Enabled = settings.av1_enabled === true;
+    av1Available = sources.nvenc_av1_available === true;
+    syncVideoFormat();
+  }).catch(() => undefined);
   const saveVideoFormat = async (nextAv1: boolean): Promise<void> => {
-    if (!av1Available && nextAv1) { syncVideoFormat(); return; }
-    const previous = savedSettings;
-    const next: Settings = { ...(savedSettings ?? { quality_height: 1080, quality_fps: 60 }), av1_enabled: nextAv1 };
-    savedSettings = next;
+    if (savingFormat || !av1Available) { syncVideoFormat(); return; }
+    savingFormat = true;
     videoFormatStatus.replaceChildren();
     syncVideoFormat();
     try {
-      await saveSettings(next);
+      await invoke<void>("set_av1_enabled", { enabled: nextAv1 });
+      av1Enabled = nextAv1;
     } catch {
       if (disposed) return;
-      savedSettings = previous;
-      syncVideoFormat();
       videoFormatStatus.replaceChildren(banner("error", "Não foi possível salvar o formato de vídeo. Tente novamente."));
+    } finally {
+      savingFormat = false;
+      if (!disposed) syncVideoFormat();
     }
   };
   h264Input.addEventListener("change", () => { if (h264Input.checked) void saveVideoFormat(false); });
