@@ -1,7 +1,7 @@
 // Adaptador carregado apenas quando o Worker encaminha a sessão para LiveKit.
 import { ConnectionState, Room, RoomEvent, Track, VideoQuality, type RemoteParticipant, type RemoteTrack, type RemoteTrackPublication } from "livekit-client";
 
-import { copyReceiverLatency, requestReceiverLatency, resolveReceiverTargets, type ReceiverLatency } from "./receiver-latency";
+import { PlayoutController, copyReceiverLatency, requestReceiverLatency, resolveReceiverTargets, type ReceiverLatency } from "./receiver-latency";
 
 export interface LiveKitWatchConnection {
   url: string;
@@ -33,6 +33,7 @@ export class LiveKitViewer {
   private audioLatency: ReceiverLatency | null = null;
   private abortCleanup: (() => void) | null = null;
 
+  private playout = new PlayoutController();
   private readonly audioTargetMs: number;
   private readonly videoTargetMs: number;
 
@@ -68,6 +69,7 @@ export class LiveKitViewer {
       const targetMs = track.kind === Track.Kind.Audio ? this.audioTargetMs : this.videoTargetMs;
       const latency = requestReceiverLatency(track.receiver, targetMs, targetMs);
       if (track.kind === Track.Kind.Video) {
+        this.playout = new PlayoutController();
         this.video = track;
         this.videoLatency = latency;
       } else {
@@ -103,6 +105,16 @@ export class LiveKitViewer {
       signal.throwIfAborted();
       throw new Error("Não foi possível conectar ao servidor reserva de mídia.");
     }
+  }
+
+  observePlayout(now: number, jitterMs: number | null, impaired: boolean): void {
+    if (this.closed || !this.video || this.connection.ultra || this.connection.labVideoTargetMs !== undefined) return;
+    const next = this.playout.observe(now, jitterMs, impaired);
+    if (next !== null) this.videoLatency = requestReceiverLatency(this.video.receiver, next, next);
+  }
+
+  get videoBufferTargetMs(): number | null {
+    return this.videoLatency?.jitterBufferTarget.requestedMs ?? null;
   }
 
   getLatencyPreferences() {

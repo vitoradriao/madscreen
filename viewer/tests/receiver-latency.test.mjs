@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { requestReceiverLatency, resolveReceiverTargets, formatReceiverPreference } from "../shared/receiver-latency.ts";
+import { PlayoutController, requestReceiverLatency, resolveReceiverTargets, formatReceiverPreference } from "../shared/receiver-latency.ts";
 
 test("alvos Ultra e overrides validam os limites", () => {
   assert.deepEqual(resolveReceiverTargets(), { ultra: false, videoMs: 0, audioMs: 40 });
@@ -49,4 +49,23 @@ test("API que recusa ou não fornece leitura não interrompe mídia", () => {
   const unreadable = { set jitterBufferTarget(_) {}, get jitterBufferTarget() { throw Error("read"); } };
   assert.equal(requestReceiverLatency(unreadable, 0).jitterBufferTarget.status, "readback-unavailable");
   assert.equal(requestReceiverLatency(undefined, 40).playoutDelayHint, undefined);
+});
+
+test("buffer exige prejuízo repetido com jitter, limita a 60 ms e devolve a latência", () => {
+  const c = new PlayoutController();
+  let now=0;
+  const step=(jitter,bad)=>c.observe(now+=1000,jitter,bad);
+  for(let i=0;i<20;i++) assert.equal(step(12,false),null);
+  assert.equal(step(12,true),null);
+  now+=5000;
+  assert.equal(step(12,true),null);
+  assert.equal(step(1,true),null);
+  for(const target of [20,40,60,null]){
+    assert.equal(step(12,true),null);
+    assert.equal(step(12,true),target);
+  }
+  for(const target of [40,20,0]){
+    for(let i=0;i<14;i++)assert.equal(step(2,false),null);
+    assert.equal(step(2,false),target);
+  }
 });

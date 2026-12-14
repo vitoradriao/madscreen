@@ -91,6 +91,7 @@ pub fn options_from_request(request: StartRequest) -> Result<Options> {
     options.height_choice = Some(request.quality.height);
     options.fps = FrameRate::new(request.quality.fps, 1)?;
     options.bitrate_auto = request.bitrate_bps.is_none();
+    options.measured_upload_bps = request.measured_upload_bps;
     options.bitrate = ultra_bitrate_override.unwrap_or_else(|| {
         request
             .bitrate_bps
@@ -154,6 +155,7 @@ mod options_from_request_tests {
                 fps: 60,
             },
             bitrate_bps: None,
+            measured_upload_bps: None,
             livekit: None,
             cloudflare: None,
             audio: None,

@@ -18,11 +18,11 @@ interface ServerOptions {
   onOpenDirectory?(): void;
   onOpenShare?(): void;
   /** Controles rápidos da própria transmissão no painel lateral (só no app). */
-  onShareControl?(action: "pause" | "mute" | "stop"): void;
+  onShareControl?(action: "pause" | "mute" | "stop" | "undo" | "retry"): void;
 }
 
 /** Estado da própria transmissão que o painel lateral mostra. */
-export interface ShareDockStatus { paused: boolean; muted: boolean; audio: boolean; privacy: boolean; detectedGame?: string | null; preview?: string | null }
+export interface ShareDockStatus { endAction?: "stop" | "undo" | "retry" | "pending" | null; paused: boolean; muted: boolean; audio: boolean; privacy: boolean; detectedGame?: string | null; preview?: string | null }
 
 const liveBadge = () => el("span", { class: "badge live" }, "Ao vivo");
 
@@ -718,12 +718,33 @@ export function createServers(client: MadClient, options: ServerOptions) {
     const thumb = thumbSrc ? el("img", { class: "dock-live-thumb", src: thumbSrc, alt: "" }) : el("span", { class: "dock-live-thumb dock-live-thumb-empty", ariaHidden: "true" }, svg(icon("screenShare", "sm")));
     const openBtn = button("", "Abrir sua live", "open-share", () => options.onOpenShare?.());
     openBtn.className = "dock-live-card";
-    openBtn.append(thumb,
+    const action = shareStatus.endAction;
+    const canEnd = !!options.onShareControl && !!action;
+    const compact = canEnd && (action === "undo" || action === "retry");
+    const title = !canEnd || action === "stop" ? "Você está ao vivo"
+      : action === "retry" ? "Falha ao encerrar" : "Encerrando…";
+    openBtn.append(...(compact ? [] : [thumb]),
       el("span", { class: "dock-live-info" },
-        el("strong", {}, "Você está ao vivo"),
+        el("strong", {}, title),
         el("span", { class: "small muted dock-live-meta" }, age, mine?.stream.live ? " · " : "", shareStatus.paused ? "Pausada" : `${viewers} assistindo`)),
-      svg(icon("arrowRight", "sm")));
+      ...(canEnd ? [] : [svg(icon("arrowRight", "sm"))]));
     dock.append(openBtn);
+    if (canEnd && action) {
+      dock.classList.add("with-stop");
+      const pending = action === "pending";
+      const label = action === "undo" ? "Desfazer encerramento" : action === "retry" ? "Tentar encerrar novamente"
+        : pending ? "Encerrando transmissão" : "Encerrar minha transmissão";
+      const stop = button(action === "undo" ? "Desfazer" : action === "retry" ? "Repetir" : "", label, "dock-end", () => {
+        if (action !== "pending" && sharing && action === shareStatus.endAction) options.onShareControl?.(action);
+      });
+      stop.disabled = pending;
+      stop.classList.add("dock-end");
+      if (action === "stop" || pending) {
+        stop.classList.add("live", "icon");
+        stop.append(svg(icon("stop")));
+      }
+      dock.append(stop);
+    }
     return dock;
   }
 

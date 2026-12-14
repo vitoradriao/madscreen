@@ -18,9 +18,20 @@ pub(crate) async fn run(
     shutdown: watch::Receiver<()>,
 ) {
     run_with_callback(
-        worker,
+        worker.clone(),
         token,
-        move || shared.keyframe_needed.store(true, Ordering::Release),
+        move |source, sequence| {
+            let generation = crate::lock(&shared.media)
+                .session
+                .as_ref()
+                .map(|s| s.generation);
+            if let Some(current) = generation
+                && source.is_none_or(|g| g == current)
+                && worker.accept_keyframe(current, sequence)
+            {
+                shared.keyframe_needed.store(true, Ordering::Release);
+            }
+        },
         shutdown,
     )
     .await;
@@ -29,13 +40,16 @@ pub(crate) async fn run(
 pub(crate) async fn run_with_callback(
     worker: Worker,
     token: String,
-    requested: impl Fn() + Send,
+    requested: impl Fn(Option<u64>, Option<u64>) + Send,
     mut shutdown: watch::Receiver<()>,
 ) {
     #[derive(Deserialize)]
     struct Event {
         #[serde(rename = "type")]
         kind: String,
+        generation: Option<u64>,
+        #[serde(rename = "keyframeSeq")]
+        sequence: Option<u64>,
     }
     let mut backoff = Duration::from_secs(1);
     loop {
@@ -60,8 +74,8 @@ pub(crate) async fn run_with_callback(
                     message = socket.next() => match message {
                         Some(Ok(Message::Text(text))) => {
                             last_message = Instant::now();
-                            if serde_json::from_str::<Event>(&text).is_ok_and(|event| event.kind == "keyframe") {
-                                requested();
+                            if let Ok(event) = serde_json::from_str::<Event>(&text) && event.kind == "keyframe" {
+                                requested(event.generation, event.sequence);
                             }
                         }
                         Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,

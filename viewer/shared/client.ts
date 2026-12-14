@@ -362,6 +362,10 @@ export interface WatchStats {
   rttMs: number | null;
   jitterBufferMs: number | null;
   lossPct: number | null;
+  compositionFps?: number | null;
+  nackDelta?: number | null;
+  freezeDelta?: number | null;
+  stalledPresentation?: boolean;
 }
 
 /** Codec recebido ("H264 42e01f"), sem o restante do fmtp. */
@@ -426,9 +430,14 @@ interface VideoDiagnosticSample {
   decodeGapMs: number | null;
   bytesReceived: number;
   packetsReceived: number;
-  packetsLost: number;
-  nackCount: number;
-  pliCount: number;
+  packetsLost: number | null;
+  nackCount: number | null;
+  pliCount: number | null;
+  width?: number | null;
+  height?: number | null;
+  framesRendered?: number | null;
+  videoTargetMs?: number | null;
+  retransmittedPacketsReceived?: number | null;
   jitterMs: number | null;
   jitterBufferDelaySeconds: number | null;
   jitterBufferEmittedCount: number | null;
@@ -562,9 +571,12 @@ export class WatchSession {
   private framePresented = false;
   private frameCleanup: (() => void) | null = null;
   private firstFrameTimer: ReturnType<typeof setTimeout> | undefined;
-  private previous: { bytes: number; frames: number; received: number; lost: number; jitterDelay: number; jitterCount: number; at: number } | null = null;
+  private retryMissingVideo = false;
+  private videoInterruptions: { atMs: number; reason: "removed" | "reconnecting" | "replacement"; resumedAtMs: number | null }[] = [];
+  private previous: { bytes: number; frames: number; received: number; lost: number | null;
+    presented: number | null; nack: number | null; freezes: number | null; jitterDelay: number; jitterCount: number; at: number } | null = null;
   private inboundId: string | null = null;
-  private recoveryPrevious: { bytes: number; frames: number; received: number; lost: number; at: number } | null = null;
+  private recoveryPrevious: { bytes: number; frames: number; received: number; lost: number | null; at: number } | null = null;
   private waitingForFrameAt: number | null = null;
   private lastDecodeAt: number | null = null;
   private decodeStalledAt: number | null = null;
@@ -637,6 +649,7 @@ export class WatchSession {
 
   /** Recuperação automática interna: limita pedidos de quadro-chave a um a cada 1,5 s. */
   requestKeyframe(reason?: "first-frame" | "loss" | "decode-stall"): void {
+    if (this.videoPaused) return;
     const now = performance.now();
     if (this.ws?.readyState === WebSocket.OPEN && now - this.lastKeyframeRequestAt >= 1500) {
       this.ws.send(JSON.stringify({ type: "keyframe" }));
@@ -666,6 +679,7 @@ export class WatchSession {
       samples: this.diagnosticSamples.map(sample => ({ ...sample })),
       history: this.diagnosticHistory.map(sample => ({ ...sample })),
       historyIntervalMs: 1000,
+      videoInterruptions: this.videoInterruptions.map(event => ({ ...event })),
       quality: videoQuality(this.diagnosticHistory),
       audioHistory: this.audioDiagnosticHistory.map(sample => ({ ...sample })),
       audioSamples: this.audioDiagnosticSamples.map(sample => ({ ...sample })),
@@ -694,6 +708,8 @@ export class WatchSession {
   private setVideoPaused(paused: boolean): void {
     if (this.videoPaused === paused) return;
     this.videoPaused = paused;
+    if (paused) this.clearFrameDeadline();
+    else if (this.live && this.mediaAbort && !this.framePresented) this.armFrameDeadline(this.mediaAbort.signal);
     this.handlers.onVideoPaused?.(paused);
   }
 
@@ -822,11 +838,49 @@ export class WatchSession {
     }).catch(() => undefined);
   }
 
-  private observeFirstFrame(signal: AbortSignal): void {
+  private clearFrameDeadline(): void {
+    if (this.firstFrameTimer === undefined) return;
+    clearTimeout(this.firstFrameTimer);
+    this.mediaTimeouts.delete(this.firstFrameTimer);
+    this.firstFrameTimer = undefined;
+  }
+
+  private armFrameDeadline(signal: AbortSignal): void {
+    if (signal.aborted || this.videoPaused || this.framePresented || this.firstFrameTimer !== undefined) return;
+    const timer = setTimeout(() => {
+      this.clearFrameDeadline();
+      if (signal.aborted || this.videoPaused || this.framePresented || this.stopped) return;
+      if (this.retryMissingVideo && this.live) {
+        this.retryMissingVideo = false;
+        void this.subscribe();
+      } else {
+        this.handlers.onState("error", "O vídeo não chegou. Use Tentar novamente para reconectar.");
+      }
+    }, 15_000);
+    this.firstFrameTimer = timer;
+    this.mediaTimeouts.add(timer);
+  }
+
+  private invalidateVideo(signal: AbortSignal, reason: "removed" | "reconnecting" | "replacement" = "replacement"): void {
+    if (this.framePresented && !this.videoPaused && this.options.diagnostics !== false) {
+      this.videoInterruptions.push({ atMs: Math.round(performance.now()), reason, resumedAtMs: null });
+      if (this.videoInterruptions.length > 60) this.videoInterruptions.shift();
+    }
     this.frameCleanup?.();
+    this.frameCleanup = null;
     this.framePresented = false;
+    this.presentedFrames = this.lastPresentedAt = this.maxPresentationGapMs = null;
+    this.previous = this.recoveryPrevious = null;
+    this.inboundId = null;
+    this.waitingForFrameAt = null;
+    this.armFrameDeadline(signal);
+  }
+
+  private observeFirstFrame(signal: AbortSignal): void {
+    this.invalidateVideo(signal);
+    this.waitingForFrameAt = performance.now();
     const video = this.video;
-    const current = (): boolean => !signal.aborted && !this.stopped && video.srcObject === this.stream;
+    const current = (): boolean => !signal.aborted && !this.stopped && this.frameCleanup === cleanup && video.srcObject === this.stream;
     let callback: number | null = null;
     const cleanup = (): void => {
       if (callback !== null) video.cancelVideoFrameCallback?.(callback);
@@ -836,11 +890,10 @@ export class WatchSession {
     const presented = (): void => {
       if (!current() || this.framePresented) return;
       this.framePresented = true;
-      if (this.firstFrameTimer !== undefined) {
-        clearTimeout(this.firstFrameTimer);
-        this.mediaTimeouts.delete(this.firstFrameTimer);
-        this.firstFrameTimer = undefined;
-      }
+      this.clearFrameDeadline();
+      this.retryMissingVideo = true;
+      const gap = this.videoInterruptions.at(-1);
+      if (gap?.resumedAtMs === null) gap.resumedAtMs = Math.round(performance.now());
       this.handlers.onState("playing");
     };
     const ready = (): void => {
@@ -972,18 +1025,25 @@ export class WatchSession {
         onTrack: (track) => {
           if (signal.aborted || this.livekit !== viewer) return;
           this.stream ??= new MediaStream();
+          if (track.kind === "video") {
+            for (const old of this.stream.getVideoTracks()) if (old !== track) this.stream.removeTrack(old);
+          }
           this.stream.addTrack(track);
           if (this.video.srcObject !== this.stream) this.video.srcObject = this.stream;
           if (track.kind === "audio") this.setAudioPresent(true);
-          else { this.waitingForFrameAt ??= performance.now(); this.observeFirstFrame(signal); }
+          else this.observeFirstFrame(signal);
         },
         onTrackRemoved: (track) => {
           if (signal.aborted || this.livekit !== viewer) return;
           this.stream?.removeTrack(track);
+          if (track.kind === "video" && !this.stream?.getVideoTracks().length) {
+            this.invalidateVideo(signal, "removed");
+            this.handlers.onState("connecting", "Aguardando vídeo…");
+          }
           if (track.kind === "audio") this.setAudioPresent((this.stream?.getAudioTracks().length ?? 0) > 0);
         },
         onReconnecting: () => {
-          if (!signal.aborted) { this.framePresented = false; this.handlers.onState("connecting", "Reconectando à transmissão…"); }
+          if (!signal.aborted) { this.invalidateVideo(signal, "reconnecting"); this.handlers.onState("connecting", "Reconectando à transmissão…"); }
         },
         onReconnected: () => {
           if (!signal.aborted && this.stream?.getVideoTracks().length) { this.observeFirstFrame(signal); this.requestKeyframe(); }
@@ -1056,15 +1116,7 @@ export class WatchSession {
   }
 
   private startMediaTimers(source: RTCPeerConnection | LiveKitViewer, signal: AbortSignal): void {
-    if (!this.framePresented) {
-      const timer = setTimeout(() => {
-        this.mediaTimeouts.delete(timer);
-        this.firstFrameTimer = undefined;
-        if (!signal.aborted && !this.framePresented) this.handlers.onState("error", "A conexão foi aberta, mas o vídeo não chegou. Use Tentar novamente para reconectar.");
-      }, 15_000);
-      this.firstFrameTimer = timer;
-      this.mediaTimeouts.add(timer);
-    }
+    this.armFrameDeadline(signal);
     this.mediaTimers.push(
       setInterval(() => void this.heartbeat(), 8000),
       setInterval(() => void this.sample(source), 250),
@@ -1099,6 +1151,7 @@ export class WatchSession {
   private async sample(pc: RTCPeerConnection | LiveKitViewer): Promise<void> {
     if ((this.pc !== pc && this.livekit !== pc) || this.stopped || this.sampling === pc) return;
     this.sampling = pc;
+    const observedTrack = this.frameCleanup;
     const collectionStartedAt = performance.now();
     let report: RTCStatsReport | null;
     try {
@@ -1106,7 +1159,7 @@ export class WatchSession {
     } finally {
       if (this.sampling === pc) this.sampling = null;
     }
-    if (!report || (this.pc !== pc && this.livekit !== pc) || this.stopped) return;
+    if (!report || observedTrack !== this.frameCleanup || (this.pc !== pc && this.livekit !== pc) || this.stopped) return;
     let inbound: RTCInboundRtpStreamStats | null = null;
     let audioInbound: RTCInboundRtpStreamStats | null = null;
     report.forEach((stat) => {
@@ -1159,7 +1212,10 @@ export class WatchSession {
       return;
     }
     const bytes = stat.bytesReceived ?? 0;
-    const lost = stat.packetsLost ?? 0;
+    const numeric = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : null;
+    const lost = numeric(stat.packetsLost);
+    const nack = numeric(stat.nackCount);
+    const freezes = numeric(stat.freezeCount);
     const received = stat.packetsReceived ?? 0;
     const previousCounters = this.recoveryPrevious;
     const counterReset = previousCounters && (
@@ -1167,6 +1223,9 @@ export class WatchSession {
       || (typeof stat.bytesReceived === "number" && bytes < previousCounters.bytes)
       || (typeof stat.packetsReceived === "number" && received < previousCounters.received));
     if (this.inboundId !== stat.id || counterReset) {
+      if (this.inboundId !== null || counterReset) {
+        this.presentedFrames = this.lastPresentedAt = this.maxPresentationGapMs = null;
+      }
       this.diagnosticSegment++;
       this.inboundId = stat.id;
       this.previous = null;
@@ -1190,7 +1249,7 @@ export class WatchSession {
         this.lossStalledAt = null;
       }
       // Uma perda na mesma amostra de um decode pode travar os quadros seguintes.
-      if (lost > recovery.lost) this.lossStalledAt ??= now;
+      if (lost !== null && recovery.lost !== null && lost > recovery.lost) this.lossStalledAt ??= now;
       const stalled = frames === recovery.frames;
       const receiving = bytes > recovery.bytes && received > recovery.received;
       if (stalled && receiving) this.decodeStalledAt ??= recovery.at;
@@ -1218,7 +1277,11 @@ export class WatchSession {
         rttMs, framesDecoded: frames, presentedFrames: this.presentedFrames,
         presentationGapMs: this.lastPresentedAt === null ? null : Math.max(0, Math.round(now - this.lastPresentedAt)),
         decodeGapMs: this.lastDecodeAt === null ? null : Math.max(0, Math.round(now - this.lastDecodeAt)),
-        bytesReceived: bytes, packetsReceived: received, packetsLost: lost, nackCount: stat.nackCount ?? 0, pliCount: stat.pliCount ?? 0,
+        bytesReceived: bytes, packetsReceived: received, packetsLost: lost, nackCount: nack, pliCount: numeric(stat.pliCount),
+        width: numeric(stat.frameWidth), height: numeric(stat.frameHeight),
+        videoTargetMs: this.livekit?.videoBufferTargetMs ?? null,
+        framesRendered: numeric((stat as {framesRendered?: number}).framesRendered),
+        retransmittedPacketsReceived: numeric((stat as {retransmittedPacketsReceived?: number}).retransmittedPacketsReceived),
         jitterMs: stat.jitter === undefined ? null : stat.jitter * 1000,
         jitterBufferDelaySeconds: stat.jitterBufferDelay ?? null, jitterBufferEmittedCount: stat.jitterBufferEmittedCount ?? null,
         totalDecodeTimeSeconds: stat.totalDecodeTime ?? null, documentHidden: typeof document !== "undefined" && document.hidden,
@@ -1247,8 +1310,17 @@ export class WatchSession {
       const fps = (frames - this.previous.frames) / seconds;
       const emitted = jitterCount - this.previous.jitterCount;
       const delay = jitterDelay - this.previous.jitterDelay;
-      const lostDelta = Math.max(0, lost - this.previous.lost);
+      const delta = (a: number | null, b: number | null) => a !== null && b !== null && b >= a ? b - a : null;
+      const presented = delta(this.previous.presented, this.presentedFrames);
+      const lostDelta = lost === null || this.previous.lost === null ? null : Math.max(0, lost - this.previous.lost);
       const receivedDelta = Math.max(0, received - this.previous.received);
+      const freezeDelta = delta(this.previous.freezes, freezes);
+      const compositionFps = presented === null ? null : presented / seconds;
+      if (this.framePresented && !this.videoPaused && seconds <= 2.5 && fps >= 10
+          && (typeof document === "undefined" || !document.hidden)) {
+        const impaired = (freezeDelta ?? 0) > 0 || (compositionFps !== null && compositionFps < fps * 0.9);
+        this.livekit?.observePlayout(now, stat.jitter === undefined ? null : stat.jitter * 1000, impaired);
+      }
       this.handlers.onStats?.({
         width: stat.frameWidth ?? 0,
         height: stat.frameHeight ?? 0,
@@ -1256,10 +1328,15 @@ export class WatchSession {
         mbps: ((bytes - this.previous.bytes) * 8) / seconds / 1e6,
         rttMs,
         jitterBufferMs: emitted > 0 && delay >= 0 ? delay / emitted * 1000 : null,
-        lossPct: receivedDelta + lostDelta > 0 ? lostDelta / (receivedDelta + lostDelta) * 100 : null,
+        compositionFps,
+        nackDelta: delta(this.previous.nack, nack),
+        freezeDelta,
+        stalledPresentation: fps > 0 && this.lastPresentedAt !== null && now - this.lastPresentedAt >= 500
+          && (typeof document === "undefined" || !document.hidden),
+        lossPct: lostDelta !== null && receivedDelta + lostDelta > 0 ? lostDelta / (receivedDelta + lostDelta) * 100 : null,
       });
     }
-    this.previous = { bytes, frames, received, lost, jitterDelay, jitterCount, at: now };
+    this.previous = { bytes, frames, received, lost, presented: this.presentedFrames, nack, freezes, jitterDelay, jitterCount, at: now };
   }
 }
 

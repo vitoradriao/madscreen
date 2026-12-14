@@ -4,7 +4,7 @@ import "./styles.css";
 import "@shared/redesign.css";
 import { initializeTheme } from "@shared/theme";
 import { ApiFailure, clearInvite, pendingInvite, rememberInvite, type FriendView, type Snapshot } from "@shared/client";
-import { getState, onShareState, stopShare, requestEnd, type ShareState, type TrayViewers } from "./api";
+import { getState, onShareState, stopShare, requestEnd, cancelEnd, retryEnd, type ShareState, type TrayViewers } from "./api";
 import { banner, el, type View } from "./dom";
 import { client } from "./session";
 import { createServers } from "@shared/servers-ui";
@@ -101,9 +101,9 @@ async function showShell(): Promise<void> {
     onShare: target => share.startInChannel(target),
     onSnapshot: next => { receivedSnapshot = true; const loading = (client as { channelLoading?: boolean }).channelLoading === true; if (loading) servers.showChannelLoading(next); else updateDirectory(next); },
     onShareControl: action => {
-      if (action !== "stop") { share.togglePrivacy(action === "pause"); return; }
+      if (action === "pause" || action === "mute") { share.togglePrivacy(action === "pause"); return; }
       // Mesma parada da página Minha transmissão; se o engine recusar, a página mostra o motivo.
-      void requestEnd().catch(error => { select("share"); content.prepend(banner("error", error instanceof Error ? error.message : "Não foi possível parar a transmissão.")); });
+      void (action === "undo" ? cancelEnd() : action === "retry" ? retryEnd() : requestEnd()).catch(error => { select("share"); content.prepend(banner("error", error instanceof Error ? error.message : "Não foi possível parar a transmissão.")); });
     },
   });
   let signingOut: Promise<void> | null = null;
@@ -215,6 +215,8 @@ async function showShell(): Promise<void> {
     share.update(state);
     const preview = state.preview_jpeg_base64 ? ((state.preview_jpeg_base64.startsWith("data:") || state.preview_jpeg_base64.startsWith("/")) ? state.preview_jpeg_base64 : `data:image/jpeg;base64,${state.preview_jpeg_base64}`) : null;
     servers.setSharing(state.phase !== "idle", {
+      endAction: state.ending?.state === "ending" ? (state.ending.deadlineMs == null ? "pending" : "undo")
+        : state.ending?.state === "failed" ? "retry" : state.phase === "live" ? "stop" : null,
       paused: state.privacy_video === "paused", muted: state.audio_muted === true,
       audio: !!state.audio_active, privacy: state.privacy_supported === true && !state.privacy_pending,
       preview, detectedGame: state.detected_game ?? null,

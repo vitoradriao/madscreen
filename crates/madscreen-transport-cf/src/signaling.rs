@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex, atomic::Ordering},
+    time::Duration,
+};
 
 use libwebrtc::peer_connection_factory::IceServer;
 use reqwest::{Client, Method, StatusCode, Url, header};
@@ -29,6 +32,8 @@ struct ShareStart<'a> {
 pub struct Worker {
     client: Client,
     base: String,
+    // Both delivery paths share (generation, sequence), including across reconnects.
+    keyframe_seq: Arc<Mutex<(u64, u64)>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -65,6 +70,8 @@ pub(crate) struct Heartbeat {
     pub generation: u64,
     #[serde(default)]
     pub keyframe: bool,
+    #[serde(rename = "keyframeSeq")]
+    pub keyframe_seq: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -161,19 +168,39 @@ impl Worker {
         if !beat.ok || beat.generation != generation {
             return Err(Error::StaleGeneration);
         }
-        Ok(beat.keyframe)
+        Ok(beat.keyframe && self.accept_keyframe(generation, beat.keyframe_seq))
+    }
+
+    pub(crate) fn accept_keyframe(&self, generation: u64, sequence: Option<u64>) -> bool {
+        let Some(seq) = sequence else { return true }; // Older Hub without sequence numbers.
+        let mut last = crate::lock(&self.keyframe_seq);
+        if (generation, seq) <= *last {
+            return false;
+        }
+        *last = (generation, seq);
+        true
     }
 
     pub async fn listen_keyframes(
         &self,
         token: String,
+        generation: u64,
         requested: Arc<std::sync::atomic::AtomicBool>,
         shutdown: tokio::sync::watch::Receiver<()>,
     ) {
         crate::events::run_with_callback(
             self.clone(),
             token,
-            move || requested.store(true, std::sync::atomic::Ordering::Release),
+            {
+                let worker = self.clone();
+                move |source, sequence| {
+                    if source.is_none_or(|g| g == generation)
+                        && worker.accept_keyframe(generation, sequence)
+                    {
+                        requested.store(true, Ordering::Release);
+                    }
+                }
+            },
             shutdown,
         )
         .await;
@@ -204,6 +231,7 @@ impl Worker {
             .map_err(|e| Error::Http(e.without_url()))?;
         Ok(Self {
             client,
+            keyframe_seq: Arc::default(),
             base: config.worker_url.trim_end_matches('/').to_owned(),
         })
     }
@@ -485,6 +513,35 @@ mod tests {
         let body: serde_json::Value = serde_json::from_str(body)?;
         assert_eq!(body["directSessionId"], "d_private");
         assert!(body["channelId"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn keyframe_feedback_is_idempotent_across_channels() -> Result<()> {
+        let (config, server) = endpoint(
+            200,
+            r#"{"ok":true,"generation":7,"keyframe":true,"keyframeSeq":3}"#,
+        )?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let worker = Worker::new(&config)?;
+            let socket = worker.clone();
+            assert!(socket.accept_keyframe(7, Some(3)));
+            assert!(!worker.heartbeat_with_video_paused(7, false).await?);
+            assert!(!worker.accept_keyframe(7, Some(2)));
+            assert!(worker.accept_keyframe(7, Some(4)));
+            assert!(!socket.accept_keyframe(7, Some(4)));
+            assert!(socket.accept_keyframe(7, None));
+            assert!(worker.accept_keyframe(8, Some(1)));
+            assert!(!socket.accept_keyframe(7, Some(5)));
+            assert!(!socket.accept_keyframe(8, Some(1)));
+            Ok::<(), Error>(())
+        })?;
+        server
+            .join()
+            .map_err(|_| anyhow::anyhow!("mock server panicked"))??;
         Ok(())
     }
 

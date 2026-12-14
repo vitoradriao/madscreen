@@ -272,6 +272,7 @@ fn changed_request(
     }
     let mut request = previous.clone();
     request.quality = quality;
+    request.measured_upload_bps = None;
     if let Some(source) = source {
         request.source = source;
         request.audio = audio;
@@ -1332,7 +1333,12 @@ mod lifecycle_tests {
         assert!(machine.finish(EndingState::Ended, machine.generation));
         assert!(machine.request(Phase::Live, false, 300));
         machine.on_session_exit();
-        assert!(machine.value.as_ref().is_some_and(|e| e.state == EndingState::Ended && e.deadline_ms.is_none()));
+        assert!(
+            machine
+                .value
+                .as_ref()
+                .is_some_and(|e| e.state == EndingState::Ended && e.deadline_ms.is_none())
+        );
         machine.reset();
         assert!(machine.value.is_none());
     }
@@ -1686,6 +1692,7 @@ mod lifecycle_tests {
                 fps: 60,
             },
             bitrate_bps: None,
+            measured_upload_bps: None,
             livekit: None,
             cloudflare: Some(CloudflareTarget {
                 url: Some("https://fixture.invalid".into()),
@@ -1897,7 +1904,11 @@ for line in sys.stdin:
         fixture.0.start_internal(&notify, req, None)?;
         let deadline = Instant::now() + Duration::from_secs(5);
         while fixture.0.snapshot().phase != Phase::Live {
-            assert!(Instant::now() < deadline, "estado: {:?}", fixture.0.snapshot());
+            assert!(
+                Instant::now() < deadline,
+                "estado: {:?}",
+                fixture.0.snapshot()
+            );
             thread::sleep(Duration::from_millis(20));
         }
         let state = fixture.0.snapshot();

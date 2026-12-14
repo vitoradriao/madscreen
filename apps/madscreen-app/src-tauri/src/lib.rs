@@ -110,11 +110,13 @@ fn build_cloudflare_start_request(
     direct_session_id: Option<String>,
     ultra: Option<bool>,
     av1: Option<bool>,
+    measured_upload_bps: Option<u32>,
 ) -> StartRequest {
     StartRequest {
         source: source.unwrap_or(SourceSpec::Picker),
         quality: Quality { height, fps },
         bitrate_bps: None,
+        measured_upload_bps,
         livekit: None,
         cloudflare: Some(CloudflareTarget {
             url,
@@ -147,6 +149,7 @@ fn start_share_cloudflare(
     fps_chosen: Option<bool>,
     ultra: Option<bool>,
     av1: Option<bool>,
+    measured_upload_bps: Option<u32>,
 ) -> Result<(), String> {
     window_guard::validate(&app, &source, selection_id)?;
     let _ = settings::update(&app, |saved| {
@@ -168,6 +171,7 @@ fn start_share_cloudflare(
             direct_session_id,
             ultra,
             av1,
+            measured_upload_bps,
         ),
     )
 }
@@ -473,9 +477,20 @@ mod tests {
     fn cloudflare_start_request_carries_ultra_only_when_true() {
         for (input, expected) in [(None, false), (Some(false), false), (Some(true), true)] {
             let req = build_cloudflare_start_request(
-                1080, 60, None, None, None, None, None, None, input, None,
+                1080,
+                60,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                input,
+                None,
+                Some(8_000_000),
             );
             assert_eq!(req.ultra, expected);
+            assert_eq!(req.measured_upload_bps, Some(8_000_000));
         }
     }
 
@@ -483,7 +498,7 @@ mod tests {
     fn cloudflare_start_request_carries_av1_only_when_true() {
         for (input, expected) in [(None, false), (Some(false), false), (Some(true), true)] {
             let req = build_cloudflare_start_request(
-                1080, 60, None, None, None, None, None, None, None, input,
+                1080, 60, None, None, None, None, None, None, None, input, None,
             );
             assert_eq!(req.av1, expected);
         }

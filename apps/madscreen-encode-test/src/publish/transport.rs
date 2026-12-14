@@ -10,6 +10,7 @@ pub(super) use worker::connect as connect_worker;
 pub(super) trait Publisher {
     fn provider(&self) -> &'static str;
     fn push(&mut self, au: &[u8], keyframe: bool, timestamp_us: i64) -> bool;
+    fn set_output_size(&mut self, _width: u32, _height: u32) {}
     fn take_keyframe_request(&self) -> bool;
     fn take_rate_request(&self) -> Option<RateRequest>;
     /// Laboratório: pede ao WebRTC uma sondagem de banda até o teto. Sem efeito onde não há suporte.
@@ -65,6 +66,9 @@ impl Publisher for LiveKitPublisher {
         "livekit"
     }
     common_methods!(LiveKitPublisher);
+    fn set_output_size(&mut self, width: u32, height: u32) {
+        LiveKitPublisher::set_output_size(self, width, height);
+    }
 
     fn take_rate_request(&self) -> Option<RateRequest> {
         LiveKitPublisher::take_rate_request(self)

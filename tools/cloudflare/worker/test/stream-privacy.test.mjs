@@ -535,3 +535,21 @@ test("nova live começa com videoPaused false e concorrência durante save não 
     assert.deepEqual(emitted, [{ type: "video-privacy", generation: second.generation, videoPaused: false }]);
   });
 });
+
+test("pedido de keyframe tem a mesma sequência no evento e no heartbeat", async () => {
+  await withFixture(async ({ ownerUid, viewerUid, channelId, api, connectWs, streams, streamDbs }) => {
+    const {generation} = await (await api(ownerUid, "POST", "/api/share/start", {providers:["livekit"],channelId})).json();
+    const host = await connectWs(ownerUid);
+    await connectWs(viewerUid);
+    host.drainEvents();
+    const socket = streamDbs.get(ownerUid).sockets.at(-1);
+    for (const seq of [1,2]) {
+      await streams.get(ownerUid).webSocketMessage(socket, JSON.stringify({type:"keyframe"}));
+      assert.deepEqual(host.drainEvents(), [{type:"keyframe",generation,keyframeSeq:seq}]);
+      const beat = await (await api(ownerUid,"POST","/api/share/heartbeat",{generation})).json();
+      assert.equal(beat.keyframeSeq,seq);
+      assert.equal(beat.keyframe,true);
+      assert.equal((await (await api(ownerUid,"POST","/api/share/heartbeat",{generation})).json()).keyframe,false);
+    }
+  });
+});

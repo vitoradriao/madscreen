@@ -56,6 +56,7 @@ pub struct Live {
     governor_at_ms: u64,
     /// Bytes de AU desde a última janela do governador (sinal de banda).
     governor_bytes: u64,
+    governor_qp: (u64, u64),
     /// Pede sondagem quando a estimativa despenca; `MADSCREEN_PROBE_NUDGE=0` desliga.
     probe_nudge: Option<ProbeNudge>,
     /// Pede sondagem quando o encoder gasta a taxa toda com a estimativa baixa; desliga com
@@ -269,6 +270,8 @@ impl StarvedProbe {
 }
 
 struct DiagnosticWindow {
+    armed_trigger: Option<madscreen_ipc::diagnostics::KeyframeTrigger>,
+    last_keyframe: Option<madscreen_ipc::diagnostics::KeyframeObservation>,
     origin: std::time::Instant,
     run_id: String,
     frames: u64,
@@ -302,6 +305,8 @@ impl DiagnosticWindow {
             frames: 0,
             bytes: 0,
             keyframes: 0,
+            armed_trigger: None,
+            last_keyframe: None,
             qp_sum: 0,
             qp_frames: 0,
             last_au_bytes: 0,
@@ -474,6 +479,7 @@ impl Live {
         let audio_gate = madscreen_audio::mixer::MuteGate::default();
         let audio = start_audio(options, publisher.as_ref(), &audio_gate);
         let network_quality = governor_enabled && !governor_cpu_signals;
+        let initial_bps = options.startup_rate(config.bitrate_bps);
         Ok(Self {
             publisher,
             lab_bitstream: options
@@ -499,18 +505,23 @@ impl Live {
                 .min(config.bitrate_bps),
             rate_ramp: (options.rate_policy == crate::options::RatePolicyArg::AbsoluteRamp).then(
                 || {
-                    madscreen_encode::rate::RateRamp::new(
+                    let mut ramp = madscreen_encode::rate::RateRamp::new(
                         madscreen_encode::rate::FillGain::ceiling(config.bitrate_bps),
                         options.min_bitrate.unwrap_or(if network_quality {
                             NETWORK_QUALITY_MIN_BITRATE_BPS
                         } else {
                             MIN_BITRATE_BPS as u32
                         }),
-                    )
+                    );
+                    if initial_bps < config.bitrate_bps {
+                        ramp.request(u64::from(initial_bps));
+                        ramp.applied(initial_bps, 0);
+                    }
+                    ramp
                 },
             ),
             rate_origin: std::time::Instant::now(),
-            last_bps: config.bitrate_bps,
+            last_bps: initial_bps,
             fill: madscreen_encode::rate::FillGain::default(),
             fps: config.fps,
             native_fps: config.fps,
@@ -548,6 +559,7 @@ impl Live {
             governor_wait_max_ms: 0.,
             governor_at_ms: 0,
             governor_bytes: 0,
+            governor_qp: (0, 0),
             probe_nudge: std::env::var_os("MADSCREEN_PROBE_NUDGE")
                 .is_none_or(|v| v != "0")
                 .then(|| ProbeNudge::new(std::time::Instant::now())),
@@ -582,6 +594,14 @@ impl Live {
                 self.keyframe_spacing.served();
             } else {
                 self.idle_keyframes += 1;
+            }
+            if let Some(window) = &mut self.diagnostic {
+                use madscreen_ipc::diagnostics::KeyframeTrigger;
+                window.armed_trigger = Some(if self.keyframe_pending {
+                    KeyframeTrigger::Requested
+                } else {
+                    KeyframeTrigger::Idle
+                });
             }
             self.keyframe_pending = false;
             self.keyframe_armed = true;
@@ -636,7 +656,18 @@ impl Live {
         if let Some(window) = &mut self.diagnostic {
             window.frames += 1;
             window.bytes += au.data.len() as u64;
-            window.keyframes += u64::from(au.kind == FrameKind::Key);
+            if au.kind == FrameKind::Key {
+                use madscreen_ipc::diagnostics::{KeyframeObservation, KeyframeTrigger};
+                window.keyframes += 1;
+                window.last_keyframe = Some(KeyframeObservation {
+                    at_ms: u64::try_from(window.origin.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    bytes: au.data.len(),
+                    trigger: window
+                        .armed_trigger
+                        .take()
+                        .unwrap_or(KeyframeTrigger::Unarmed),
+                });
+            }
             if let Some(qp) = au.qp {
                 window.qp_sum += u64::from(qp);
                 window.qp_frames += 1;
@@ -685,6 +716,12 @@ impl Live {
             });
             self.governor_wait_max_ms = self.governor_wait_max_ms.max(wait_ms);
             self.governor_bytes = self.governor_bytes.saturating_add(au.data.len() as u64);
+            if au.kind != FrameKind::Key
+                && let Some(qp @ 1..=51) = au.qp
+            {
+                self.governor_qp.0 += u64::from(qp);
+                self.governor_qp.1 += 1;
+            }
         }
         let accepted =
             self.publisher
@@ -701,7 +738,7 @@ impl Live {
             self.redraw_requested = false;
         }
         if accepted && self.refine.on_access_unit(au.kind == FrameKind::Key) {
-            // Antes da primeira mudança de taxa last_bps é o teto; o pedido do WebRTC é a taxa real.
+            // Antes da primeira mudança de taxa last_bps é a taxa inicial; o pedido do WebRTC é a taxa real.
             let rate = match self.last_request_bps {
                 0 => u64::from(self.last_bps),
                 request => request.min(u64::from(self.last_bps)),
@@ -885,6 +922,7 @@ impl Live {
         let governor = self.governor.as_mut()?;
         let wait_ms = std::mem::take(&mut self.governor_wait_max_ms);
         let bytes = std::mem::take(&mut self.governor_bytes);
+        let (sum, frames) = std::mem::take(&mut self.governor_qp);
         let elapsed_ms = at_ms.saturating_sub(self.governor_at_ms);
         // A primeira janela não tem início conhecido; o governador valida a duração das demais.
         let produced_bps = (self.governor_at_ms > 0 && elapsed_ms > 0)
@@ -899,6 +937,7 @@ impl Live {
             system_cpu_percent: None,
             requested_bps: (self.last_request_bps > 0).then_some(self.last_request_bps),
             produced_bps,
+            inter_qp: (frames >= 15).then(|| (sum / frames) as u32),
         });
         // Sem isto o encoder segue orçando taxa/60 por quadro e produz metade do alvo a 30 FPS.
         if let Some(target) = changed {
@@ -914,6 +953,10 @@ impl Live {
         }
         changed
     }
+    pub fn set_output_size(&mut self, width: u32, height: u32) {
+        self.publisher.set_output_size(width, height);
+    }
+
     pub fn disable_governor(&mut self) {
         self.governor = None;
         self.fps_dirty |= self.fps != self.native_fps;
@@ -940,6 +983,7 @@ impl Live {
             frames_completed: window.frames,
             bytes_produced: window.bytes,
             keyframes_produced: window.keyframes,
+            last_keyframe: window.last_keyframe,
             last_au_bytes: window.last_au_bytes,
             max_au_bytes: window.max_au_bytes,
             capture_to_au_max_ms: window.capture_to_au_max_ms,
@@ -970,6 +1014,8 @@ impl Live {
             governor_fps: governor_diag.as_ref().map(|g| g.target.fps),
             governor_resolution: governor_diag.as_ref().map(|g| match g.target.resolution {
                 crate::load_governor::ResolutionStep::Native => "native".into(),
+                crate::load_governor::ResolutionStep::Qhd1440 => "1440p".into(),
+                crate::load_governor::ResolutionStep::FullHd1080 => "1080p".into(),
                 crate::load_governor::ResolutionStep::Hd720 => "720p".into(),
                 crate::load_governor::ResolutionStep::Hd540 => "540p".into(),
             }),

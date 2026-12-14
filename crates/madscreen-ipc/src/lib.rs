@@ -183,6 +183,9 @@ pub struct StartRequest {
     pub quality: Quality,
     /// Bitrate alvo em bps; sem valor calcula pela resolução efetiva e pelo FPS.
     pub bitrate_bps: Option<u32>,
+    /// Recent probe, used for the first encoder configuration only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_upload_bps: Option<u32>,
     pub livekit: Option<LiveKitTarget>,
     /// Tem prioridade sobre `livekit`.
     #[serde(default)]

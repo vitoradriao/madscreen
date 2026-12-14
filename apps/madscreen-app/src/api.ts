@@ -210,6 +210,7 @@ export const startShareCloudflare = (
   directSessionId?: string,
   ultra?: boolean,
   av1?: boolean,
+  measuredUploadBps?: number,
 ) =>
   invoke<void>("start_share_cloudflare", {
     height,
@@ -224,6 +225,7 @@ export const startShareCloudflare = (
     fpsChosen: fpsChosen ?? null,
     ultra: ultra ?? null,
     av1: av1 ?? null,
+    measuredUploadBps: measuredUploadBps ?? null,
   });
 export const listAudioApps = () => invoke<AudioApp[]>("list_audio_apps");
 /** Mantém destino/canal do compartilhamento atual; fonte omitida altera só qualidade. */

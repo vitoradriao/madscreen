@@ -729,13 +729,27 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   const resolutionValue = value(), framesValue = value(), receivedValue = value(), delayValue = value(), lostValue = value(), soundValue = value(), sourceValue = value();
   const sourceLabel = el("dt", { textContent: "Fonte" });
   sourceLabel.hidden = sourceValue.hidden = true;
-  const statValues = [resolutionValue, framesValue, receivedValue, delayValue, lostValue];
+  const compositionValue = value(), nackValue = value();
+  const statValues = [resolutionValue, framesValue, compositionValue, receivedValue, delayValue, lostValue, nackValue];
+  let staleTimer: ReturnType<typeof setTimeout> | undefined;
+  const resetMetrics = (): void => {
+    clearTimeout(staleTimer);
+    quality.hidden = true;
+    for (const dd of statValues) dd.textContent = "—";
+  };
+  const expireMetrics = (): void => {
+    clearTimeout(staleTimer);
+    staleTimer = setTimeout(() => {
+      resetMetrics();
+      if (!paused) setHealth(false, "Sem estatísticas recentes de vídeo");
+    }, 3500);
+  };
   delayValue.title = "Tempo de ida e volta da conexão (RTT)";
   const section = (title: string, ...content: HTMLElement[]): HTMLElement => el("section", {}, el("h3", { class: "eyebrow", textContent: title }), ...content);
   const rows = (...entries: [string, HTMLElement][]): HTMLElement => el("dl", {}, ...entries.flatMap(([label, dd]) => [el("dt", { textContent: label }), dd]));
   const tips = el("div", { class: "watch-tips" });
   const syncTips = (): void => tips.replaceChildren(
-    el("p", {}, el("strong", { textContent: "Imagem travando" }), `Troque para 720p em Auto. Se continuar, a conexão de ${displayName} caiu.`),
+    el("p", {}, el("strong", { textContent: "Imagem travando" }), `Copie o diagnóstico após a travada. Quem transmite pode ajustar a resolução e a taxa de quadros.`),
     el("p", {}, el("strong", { textContent: "Sem som" }), mixGain !== null
       ? `Confira se esta é a live que você ouve (${watchKey("mix").toUpperCase()} troca) e o volume do sistema.`
       : "Confira se o som desta live está ligado e o volume do sistema."));
@@ -744,7 +758,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
     el("summary", { textContent: "Detalhes da live" }), closeHelp, health,
     // Só o miolo rola: Copiar diagnóstico continua à vista quando o painel é baixo (teatro em 900 px).
     el("div", { class: "watch-details-body" },
-      section("Imagem", rows(["Resolução", resolutionValue], ["Quadros", framesValue], ["Recebendo", receivedValue], ["Atraso", delayValue], ["Perdidos", lostValue])),
+      section("Imagem", rows(["Resolução", resolutionValue], ["Decodificação", framesValue], ["Composição", compositionValue], ["Recebendo", receivedValue], ["RTT ao servidor", delayValue], ["Perdidos", lostValue], ["NACK no intervalo", nackValue])),
       section("Som", el("dl", {}, el("dt", { textContent: "Som" }), soundValue, sourceLabel, sourceValue)),
       section("Se algo der errado", tips)),
     el("div", { class: "watch-help-actions" }, diagnostic, el("p", { class: "small muted" }, "Copia só números e versões. Cole no chat de quem vai ajudar.")),
@@ -793,7 +807,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   const mixChip = el("button", { class: "btn sm watch-mix-chip", type: "button", hidden: true });
   mixChip.addEventListener("click", () => options.onMixChip?.(mixGain === 0));
   const qualityValue = el("span");
-  const quality = el("span", { class: "watch-quality", hidden: true, title: "Qualidade automática" }, svg(icon("mixer", "sm")), "Auto  ", qualityValue);
+  const quality = el("span", { class: "watch-quality", hidden: true, title: "Resolução do vídeo" }, qualityValue);
   const alongside = el("button", { class: "btn watch-alongside", type: "button", title: "Assistir outra ao lado (L)", ariaLabel: "Assistir outra ao lado", ariaExpanded: "false" },
     svg(icon("columns")), el("span", { class: "control-label" }, "Assistir outra ao lado"));
   const pickerTitle = el("strong");
@@ -1306,6 +1320,8 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   const show = (state: WatchState, detail?: string): void => {
     diagnostic.disabled = session === null;
     const playing = state === "playing";
+    if (!playing) resetMetrics();
+    else expireMetrics();
     if (state === "ended" || state === "error" || state === "stopped") {
       detachGeneration++;
       detached?.close(); detached = null;
@@ -1355,7 +1371,12 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
   };
   const decimal = (value: number): string => value.toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const showDetails = (s: WatchStats): void => {
-    resolutionValue.textContent = `${s.width} × ${s.height}`;
+    if (previousState !== "playing") return;
+    expireMetrics();
+    compositionValue.textContent = "—";
+    if (s.compositionFps != null) withUnit(compositionValue, s.compositionFps.toFixed(0), "fps");
+    nackValue.textContent = s.nackDelta?.toString() ?? "—";
+    resolutionValue.textContent = s.width > 0 && s.height > 0 ? s.width + " × " + s.height : "—";
     quality.hidden = s.height <= 0;
     if (!quality.hidden) qualityValue.textContent = `${s.height}p`;
     withUnit(framesValue, s.fps.toFixed(0), "fps");
@@ -1365,9 +1386,14 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
     if (s.lossPct === null) lostValue.textContent = "—";
     else withUnit(lostValue, decimal(s.lossPct), "%");
     // Sem quadros novos a imagem está parada; a fonte parada também produz isso, por isso não se fala em causa.
-    if (s.fps >= 1) frozenSince = null;
+    if (paused) { frozenSince = null; setHealth(true, "Imagem pausada por quem transmite"); return; }
+    if (s.fps >= 1 && !s.stalledPresentation) frozenSince = null;
     else frozenSince ??= new Date();
-    setHealth(!frozenSince, frozenSince ? `Imagem travando desde ${frozenSince.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`
+    if (!frozenSince && ((s.freezeDelta ?? 0) > 0 || s.fps < 10)) {
+      setHealth(false, (s.freezeDelta ?? 0) > 0 ? "A imagem travou recentemente" : "Poucos quadros novos");
+      return;
+    }
+    setHealth(!frozenSince, frozenSince ? `Sem novos quadros desde ${frozenSince.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`
       : soundValue.textContent?.startsWith("ligado") ? "Tudo certo com a imagem e o som" : "Tudo certo com a imagem");
   };
 
@@ -1586,7 +1612,7 @@ export function createWatchPanel(client: MadClient, options: WatchOptions & { im
       audioPresent = false;
       autoplayBlocked = false;
       hasPlayed = false;
-      for (const dd of statValues) dd.textContent = "—";
+      resetMetrics();
       quality.hidden = true;
       sourceLabel.hidden = sourceValue.hidden = true;
       selfNotice.hidden = true;

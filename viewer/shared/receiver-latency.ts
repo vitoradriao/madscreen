@@ -57,3 +57,31 @@ export function copyReceiverLatency(value: ReceiverLatency | null): ReceiverLate
     ...(value.playoutDelayHint ? { playoutDelayHint: { ...value.playoutDelayHint } } : {}),
   };
 }
+
+/** One sample per HUD interval. Never trade latency for NACKs alone. */
+export class PlayoutController {
+  private target = 0;
+  private affected = 0;
+  private stable = 0;
+  private lastAt: number | null = null;
+
+  observe(now: number, jitterMs: number | null, impaired: boolean): number | null {
+    if (this.lastAt !== null && (now - this.lastAt > 2500 || now <= this.lastAt)) {
+      this.affected = this.stable = 0;
+    }
+    this.lastAt = now;
+    this.affected = jitterMs !== null && jitterMs >= 8 && impaired ? this.affected + 1 : 0;
+    this.stable = jitterMs !== null && jitterMs < 5 && !impaired ? this.stable + 1 : 0;
+    if (this.affected >= 2 && this.target < 60) {
+      this.affected = 0;
+      this.target += 20;
+      return this.target;
+    }
+    if (this.stable >= 15 && this.target > 0) {
+      this.stable = 0;
+      this.target -= 20;
+      return this.target;
+    }
+    return null;
+  }
+}

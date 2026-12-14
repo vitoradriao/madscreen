@@ -847,6 +847,11 @@
 .share-dock.on .dock-dot { background: var(--live); }
 .dock-live-card { appearance: none; display: flex; align-items: center; gap: var(--sp-2); width: 100%; padding: var(--sp-2); border: 0; border-radius: var(--r-md); background: transparent; color: var(--text); font: inherit; text-align: start; cursor: pointer; }
 .share-dock .dock-live-card { border: 0; background: transparent; }
+.share-dock.with-stop { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.share-dock.with-stop .dock-live-card { min-width: 0; padding-inline: 0; }
+.share-dock.with-stop .dock-live-thumb { width: 36px; height: 28px; }
+.share-dock .dock-end.icon { width: 36px; height: 36px; border-radius: 50%; }
+.dock-end svg rect { fill: currentColor; }
 .dock-live-thumb { width: 52px; height: 32px; border-radius: var(--r-xs); object-fit: cover; flex: none; background: var(--surface-3); display: grid; place-items: center; }
 .dock-live-info { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .dock-live-info strong { font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

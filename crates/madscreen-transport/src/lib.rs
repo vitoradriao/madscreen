@@ -472,6 +472,11 @@ impl LiveKitPublisher {
         }
     }
 
+    /// Called after the encoder drains, before the first frame at the new size.
+    pub fn set_output_size(&mut self, width: u32, height: u32) {
+        self.resolution = VideoResolution { width, height };
+    }
+
     /// Entrega um access unit H.264 Annex B ou temporal unit AV1 (OBUs) completo. `timestamp_us` é o instante de captura (época Unix).
     pub fn push(&mut self, access_unit: &[u8], keyframe: bool, timestamp_us: i64) -> bool {
         let frame = EncodedVideoFrame {

@@ -4,6 +4,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResolutionStep {
     Native,
+    Qhd1440,
+    FullHd1080,
     Hd720,
     Hd540,
 }
@@ -12,6 +14,8 @@ impl ResolutionStep {
     pub fn height(self) -> Option<u32> {
         match self {
             Self::Native => None,
+            Self::Qhd1440 => Some(1440),
+            Self::FullHd1080 => Some(1080),
             Self::Hd720 => Some(720),
             Self::Hd540 => Some(540),
         }
@@ -44,6 +48,8 @@ pub struct Window {
     pub requested_bps: Option<u64>,
     /// Bits que o encoder produziu nesta janela, convertidos para bits por segundo.
     pub produced_bps: Option<u64>,
+    /// Mean NVENC H.264 QP over inter frames only. Absent on idle windows.
+    pub inter_qp: Option<u32>,
 }
 #[derive(Clone, Debug)]
 pub struct Diagnostics {
@@ -79,7 +85,7 @@ const NATIVE_REFERENCE_BPS: u64 = 5_000_000;
 const HD720_REFERENCE_BPS: u64 = 1_800_000;
 
 struct NetworkQuality {
-    down_bps: [u64; 2],
+    down_bps: Vec<u64>,
     pending: Option<usize>,
     streak: u32,
 }
@@ -163,11 +169,17 @@ impl LoadGovernor {
         let width_at = |target_height: u32| {
             u64::from(width) * u64::from(target_height) / u64::from(height.max(1))
         };
-        if height > 720 && width_at(720) >= 160 {
-            steps.push(Target {
-                fps: fps.min(60),
-                resolution: ResolutionStep::Hd720,
-            });
+        for (lines, resolution) in [
+            (1440, ResolutionStep::Qhd1440),
+            (1080, ResolutionStep::FullHd1080),
+            (720, ResolutionStep::Hd720),
+        ] {
+            if height > lines && width_at(lines) >= 160 {
+                steps.push(Target {
+                    fps: fps.min(60),
+                    resolution,
+                });
+            }
         }
         if height > 540 && width_at(540) >= 160 {
             steps.push(Target {
@@ -180,19 +192,30 @@ impl LoadGovernor {
                 resolution: ResolutionStep::Native,
             });
         }
-        let native = NATIVE_REFERENCE_BPS
-            .saturating_mul(u64::from(width) * u64::from(height))
-            .saturating_mul(u64::from(fps))
-            / (1920 * 1080 * 60);
-        let hd = HD720_REFERENCE_BPS.saturating_mul(width_at(720) * u64::from(fps.min(60)))
-            / (1280 * 60);
         let cap = u64::from(cap_bps);
+        let down_bps = steps
+            .iter()
+            .map(|step| {
+                let lines = step.resolution.height().unwrap_or(height);
+                let pixels = width_at(lines).saturating_mul(u64::from(lines));
+                if step.resolution == ResolutionStep::Hd720 {
+                    (HD720_REFERENCE_BPS.saturating_mul(width_at(720) * u64::from(step.fps))
+                        / (1280 * 60))
+                        .clamp(650_000, 5_000_000)
+                        .min(cap / 2)
+                } else {
+                    (NATIVE_REFERENCE_BPS
+                        .saturating_mul(pixels)
+                        .saturating_mul(u64::from(step.fps))
+                        / (1920 * 1080 * 60))
+                        .clamp(600_000, 12_000_000)
+                        .min(cap * 7 / 10)
+                }
+            })
+            .collect();
         let mut governor = Self::with_steps(steps, 0);
         governor.network_quality = Some(NetworkQuality {
-            down_bps: [
-                native.clamp(600_000, 12_000_000).min(cap * 7 / 10),
-                hd.clamp(650_000, 5_000_000).min(cap / 2),
-            ],
+            down_bps,
             pending: None,
             streak: 0,
         });
@@ -345,28 +368,36 @@ impl LoadGovernor {
 
     fn observe_network_quality(&mut self, sample: Window, valid_time: bool) -> Option<Target> {
         let quality = self.network_quality.as_mut()?;
-        let next =
-            if let Some(requested) = sample.requested_bps.filter(|&rate| rate > 0 && valid_time) {
-                let active = sample.produced_bps.is_some_and(|produced| {
-                    produced >= RATE_MIN_PRODUCED_BPS && produced >= requested / 2
-                });
-                let can_reduce = active
-                    && self.current + 1 < self.steps.len()
-                    && requested < quality.down_bps[self.current];
-                if can_reduce {
-                    let mut next = self.current + 1;
-                    if next + 1 < self.steps.len() && requested < quality.down_bps[next] {
-                        next += 1;
-                    }
-                    Some(next)
-                } else {
-                    // Recover directly to the best affordable rung after sustained headroom.
-                    // The downgrade budget must never hold a healthy link at low resolution.
-                    (0..self.current).find(|&step| requested >= quality.down_bps[step] * 5 / 4)
-                }
+        let next = if let Some(requested) =
+            sample.requested_bps.filter(|&rate| rate > 0 && valid_time)
+        {
+            let active = sample.produced_bps.is_some_and(|produced| {
+                produced >= RATE_MIN_PRODUCED_BPS && produced >= requested / 2
+            });
+            // Lab trace: ~29 unconstrained, ~40 at 2 Mbps. Limit the
+            // adjustment to the 25% recovery margin, never to full-rate scenes.
+            let threshold = quality.down_bps[self.current];
+            let pressured = sample.inter_qp.is_some_and(|qp| (39..=51).contains(&qp));
+            let threshold = if pressured {
+                threshold * 115 / 100
             } else {
-                None
+                threshold
             };
+            let can_reduce = active && self.current + 1 < self.steps.len() && requested < threshold;
+            if can_reduce {
+                let mut next = self.current + 1;
+                while next + 1 < self.steps.len() && requested < quality.down_bps[next] {
+                    next += 1;
+                }
+                Some(next)
+            } else {
+                // Recover directly to the best affordable rung after sustained headroom.
+                // The downgrade budget must never hold a healthy link at low resolution.
+                (0..self.current).find(|&step| requested >= quality.down_bps[step] * 5 / 4)
+            }
+        } else {
+            None
+        };
         quality.streak = match next {
             Some(_) if next == quality.pending => quality.streak.saturating_add(1),
             Some(_) => 1,
@@ -427,6 +458,7 @@ mod tests {
             system_cpu_percent: Some(if busy { 95.0 } else { 30.0 }),
             requested_bps: None,
             produced_bps: None,
+            inter_qp: None,
         }
     }
     fn rate(at_ms: u64, requested: u64, produced: u64) -> Window {
@@ -439,8 +471,52 @@ mod tests {
             system_cpu_percent: None,
             requested_bps: Some(requested),
             produced_bps: Some(produced),
+            inter_qp: None,
         }
     }
+    #[test]
+    fn only_sustained_high_qp_near_the_threshold_reduces_resolution() {
+        let mut g = LoadGovernor::network_quality(1920, 1080, 60, 14_000_000);
+        for i in 1..=8 {
+            let mut sample = rate(i * 1000, 5_500_000, 5_000_000);
+            sample.inter_qp = if i == 5 {
+                Some(29)
+            } else if i > 3 {
+                Some(40)
+            } else {
+                None
+            };
+            let change = g.observe(sample);
+            assert_eq!(change.is_some(), i == 8);
+        }
+        assert_eq!(g.target().resolution, ResolutionStep::Hd720);
+        for i in 9..=16 {
+            let mut sample = rate(i * 1000, 12_000_000, 10_000_000);
+            sample.inter_qp = Some(41);
+            g.observe(sample);
+        }
+        assert_eq!(g.target().resolution, ResolutionStep::Native);
+    }
+
+    #[test]
+    fn four_k_uses_the_best_sustainable_intermediate_step() {
+        let mut governor = LoadGovernor::network_quality(3840, 2160, 60, 40_000_000);
+        let mut t = 0;
+        for (bps, expected) in [
+            (3_000_000, ResolutionStep::Hd720),
+            (7_000_000, ResolutionStep::FullHd1080),
+            (14_000_000, ResolutionStep::Qhd1440),
+            (16_000_000, ResolutionStep::Native),
+            (1_000_000, ResolutionStep::Hd540),
+        ] {
+            for _ in 0..6 {
+                t += 1000;
+                governor.observe(rate(t, bps, bps));
+            }
+            assert_eq!(governor.target().resolution, expected);
+        }
+    }
+
     #[test]
     fn network_quality_keeps_fps_at_three_megabits_and_restores_native_on_headroom() {
         let mut governor = LoadGovernor::network_quality(1920, 1080, 60, 14_000_000);

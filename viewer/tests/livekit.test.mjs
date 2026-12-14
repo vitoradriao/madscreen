@@ -353,12 +353,26 @@ test("WatchSession usa a mesma mídia/volume/heartbeat no LiveKit sem SDP nem IC
     assert.equal(video.srcObject.getAudioTracks().length,1);
     assert.ok(states.includes("playing")); assert.deepEqual(audio,[true]);
     room.emit(RoomEvent.TrackUnsubscribed, firstVideo);
+    assert.equal(states.at(-1), "connecting");
+    assert.equal(session.lastPresentedAt, null);
+    assert.equal(session.framePresented, false);
+    assert.equal(session.getDiagnostics().videoInterruptions.at(-1).reason, "removed");
+    assert.equal(session.getDiagnostics().videoInterruptions.at(-1).resumedAtMs, null);
+    assert.ok(session.firstFrameTimer);
+    session.setVideoPaused(true);
+    assert.equal(session.firstFrameTimer, undefined);
+    session.setVideoPaused(false);
+    assert.ok(session.firstFrameTimer);
     video.readyState = 0;
     room.emit(RoomEvent.TrackSubscribed, track("video", "replacement"), publication("video"), {identity:"p-a"});
     assert.equal(states.at(-1), "connecting");
     video.readyState = 2;
     video.dispatchEvent(new Event("loadeddata"));
     assert.equal(states.at(-1), "playing", "a faixa substituta volta a tocar na mesma sessão");
+    assert.equal(session.firstFrameTimer, undefined);
+    const gaps = session.getDiagnostics().videoInterruptions;
+    assert.equal(gaps.length, 1);
+    assert.ok(gaps[0].resumedAtMs >= gaps[0].atMs);
     await session.heartbeat();
     await session.setPreferredRid("h");
     await assert.rejects(session.setPreferredRid("l"));
@@ -552,4 +566,43 @@ test("qualidade do vídeo: QP por diferença, eventos por minuto e ausentes como
   assert.equal(videoQuality([s(0, 100, null), s(1000, 160, null)]).qpAverage, null);
   // Segmento novo (contadores reiniciados) não mistura com o anterior.
   assert.equal(videoQuality([s(0, 900, 9000), s(1000, 10, 100, { segment: 2 })]).windowSeconds, null);
+});
+
+test("contadores ausentes não simulam conexão sem perdas, composição usa deltas", async () => {
+  await withSamples(async ({sample,session,stats})=>{
+    const fields={packetsLost:undefined,frameWidth:1330,frameHeight:720};
+    session.presentedFrames=15;
+    await sample(0,fields);
+    session.presentedFrames=65;
+    await sample(1000,{...fields,framesDecoded:120});
+    assert.equal(stats[0].lossPct,null);
+    assert.equal(stats[0].compositionFps,50);
+    assert.equal(session.getQuality().nackPerMinute,null);
+    assert.equal(session.getQuality().pliPerMinute,null);
+    assert.equal(session.getDiagnostics().history[1].width,1330);
+    session.lastPresentedAt=1000;
+    session.maxPresentationGapMs=900;
+    await sample(2000,{...fields,id:"replacement"});
+    assert.equal(session.getDiagnostics().history.at(-1).maxPresentationGapMs,null);
+  });
+});
+
+test("perda da faixa tenta uma única reassinatura, com prazo e cancelamento", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const states=[];
+  const session=new WatchSession({session:{user:{username:"viewer"}}},"owner",new Video(),{onState:state=>states.push(state)});
+  const ctrl=new AbortController();
+  session.live=true;
+  session.stream=new MediaStream();
+  session.video.srcObject=session.stream;
+  let attempts=0;
+  session.subscribe=async()=>{attempts++;session.armFrameDeadline(ctrl.signal);};
+  session.observeFirstFrame(ctrl.signal);
+  session.invalidateVideo(ctrl.signal);
+  t.mock.timers.tick(15000);
+  assert.equal(attempts,1);
+  t.mock.timers.tick(15000);
+  assert.equal(attempts,1);
+  assert.equal(states.at(-1),"error");
+  await session.teardown(false);
 });

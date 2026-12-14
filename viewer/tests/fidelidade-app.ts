@@ -263,8 +263,8 @@ async function tracks(owner: string, cropToWindow = false): Promise<void> {
   /** Cabeçalho do desenho para a captura de Assistindo (tela 07), sem alterar as outras telas. */
   async assistindo() {
     const end = performance.now() + 5000;
-    while (document.querySelector(".watch-immersive-stage .watch-quality:not([hidden])")?.textContent !== "Auto  1080p") {
-      if (performance.now() > end) throw Error("A qualidade Auto 1080p não apareceu na tela 07");
+    while (document.querySelector(".watch-immersive-stage .watch-quality:not([hidden])")?.textContent !== "1080p") {
+      if (performance.now() > end) throw Error("A qualidade 1080p não apareceu na tela 07");
       await new Promise(resolve => setTimeout(resolve, 30));
     }
     const next = structuredClone(snapshot);

@@ -59,7 +59,9 @@ impl ManagedLiveKit {
             let requested = keyframe.clone();
             let stop = stop.clone();
             async move {
-                worker.listen_keyframes(config.token, requested, stop).await;
+                worker
+                    .listen_keyframes(config.token, started.generation, requested, stop)
+                    .await;
             }
         });
         let heartbeat = runtime.spawn({
@@ -173,6 +175,9 @@ impl Publisher for ManagedLiveKit {
     }
     fn push(&mut self, au: &[u8], keyframe: bool, timestamp_us: i64) -> bool {
         self.active.load(Ordering::Acquire) && self.publisher.push(au, keyframe, timestamp_us)
+    }
+    fn set_output_size(&mut self, width: u32, height: u32) {
+        self.publisher.set_output_size(width, height);
     }
     fn take_keyframe_request(&self) -> bool {
         // Consumir as duas flags mesmo se uma já estiver armada.

@@ -869,6 +869,8 @@ pub(crate) fn run_profile(
     {
         tracing::warn!("AV1 indisponível nesta GPU; usando H.264");
         config.codec = VideoCodec::H264;
+        // Keep av1_preferred for the UI, but apply the H.264 network governor.
+        options.codec = crate::options::CodecArg::H264;
     }
     let av1_fallback = options.av1_preferred && config.codec != VideoCodec::Av1;
     config.h264_level = plan.as_ref().map(|p| p.level);
@@ -936,9 +938,14 @@ pub(crate) fn run_profile(
         InputFormat::Nv12 => "nv12",
         InputFormat::Bgra => "bgra/ARGB",
     };
+    let starting_config = |plan: &EncoderConfig| {
+        let mut initial = plan.clone();
+        initial.bitrate_bps = options.startup_rate(plan.bitrate_bps);
+        initial
+    };
     let mut encoder = AutoEncoder::new_with_ultra(
         &gpu,
-        config.clone(),
+        starting_config(&config),
         converter.textures(),
         input == InputFormat::Bgra,
         options.encoder.requested(),
@@ -962,7 +969,7 @@ pub(crate) fn run_profile(
             drop(encoder);
             encoder = AutoEncoder::new_with_ultra(
                 &gpu,
-                base_config.clone(),
+                starting_config(&base_config),
                 converter.textures(),
                 input == InputFormat::Bgra,
                 Some(encoder_kind),
@@ -1391,6 +1398,10 @@ pub(crate) fn run_profile(
                     encoder = next_encoder;
                     encoder_kind = encoder.kind();
                     config = effective;
+                    #[cfg(feature = "publish")]
+                    if let Output::Live(live) = &mut collector.output {
+                        live.set_output_size(config.width, config.height);
+                    }
                     if !options.governor_enabled(encoder_kind, config.compat_tuning)
                         || governor_cpu_signals != options.governor_cpu_signals(encoder_kind)
                     {

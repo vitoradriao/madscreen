@@ -31,6 +31,7 @@ interface Publisher extends Allocation {
   av1?: boolean;
   /** Um espectador pediu quadro-chave; o publicador lê no próximo heartbeat. */
   keyframe: boolean;
+  keyframeSeq?: number;
 }
 interface Viewer extends Allocation {
   viewerId: string;
@@ -257,9 +258,11 @@ export class StreamDO extends DurableObject<Env> {
     if (!tags.includes("viewer") && !tags.includes("host")) return;
     await this.enqueue(async () => {
       if (!this.state.publisher) return;
-      this.state.publisher.keyframe = true;
+      const publisher = this.state.publisher;
+      publisher.keyframe = true;
+      publisher.keyframeSeq = (publisher.keyframeSeq ?? 0) + 1;
       await this.save();
-      this.broadcast({ type: "keyframe" }, "host");
+      this.broadcast({ type: "keyframe", generation: publisher.generation, keyframeSeq: publisher.keyframeSeq }, "host");
     });
   }
 
@@ -348,7 +351,7 @@ export class StreamDO extends DurableObject<Env> {
         if (changed && privacySeq === this.privacySeq && this.state.generation === requestedGeneration && this.state.publisher === publisher) {
           this.broadcast({ type: "video-privacy", generation: requestedGeneration, videoPaused: nextVideoPaused });
         }
-        return json({ ok: true, viewers: this.state.viewers.length, generation: this.state.generation, keyframe });
+        return json({ ok: true, viewers: this.state.viewers.length, generation: this.state.generation, keyframe, keyframeSeq: publisher.keyframeSeq });
       }
       case "POST /api/share/stop":
         this.requireOwner(caller);
@@ -615,7 +618,8 @@ export class StreamDO extends DurableObject<Env> {
       });
       this.state.pending = this.state.pending.filter((item) => item.sessionId !== sessionId);
       publisher.keyframe = true;
-      this.broadcast({ type: "keyframe" }, "host");
+      publisher.keyframeSeq = (publisher.keyframeSeq ?? 0) + 1;
+      this.broadcast({ type: "keyframe", generation: publisher.generation, keyframeSeq: publisher.keyframeSeq }, "host");
       await this.save();
       this.broadcast({ type: "viewer_joined", viewerId, uid: caller.uid, name: caller.name, viewers: this.state.viewers.length }, "host");
       await this.syncHub(caller.owner);

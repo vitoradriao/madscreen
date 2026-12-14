@@ -128,7 +128,7 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
     const r = node.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()`);
   const scrollBefore = await evaluate(`${q(".server-page")}.scrollHeight`);
   // Imagem chegando como na tela 09: 1080p, 60 fps e cerca de 5,8 Mb/s.
-  await evaluate(`window.qaVideoStats = (start => () => { const s = (performance.now() - start) / 1000;
+  await evaluate(`window.qaPaint = setInterval(window.watch.paint, 50); window.qaVideoStats = (start => () => { const s = (performance.now() - start) / 1000;
     return { framesDecoded: 60 + Math.round(s * 60), bytesReceived: 1000 + Math.round(s * 725000), frameWidth: 1920, frameHeight: 1080 }; })(performance.now()); true`);
   await until(`(() => {
     const [size, fps] = document.querySelectorAll(".watch-diagnostics dd");
@@ -149,7 +149,7 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   })()`);
   // Tela 09: o painel desce ao lado da barra de controles, sem cobrir, e mostra Fonte quando a live informa.
   assert.deepEqual(details, { glass: true, width: 352, over: true, clearOfPill: true, copyVisible: true, scroll: scrollBefore, expanded: "true", filled: true,
-    sections: ["Imagem", "Som", "Se algo der errado"], rows: ["Resolução", "Quadros", "Recebendo", "Atraso", "Perdidos", "Som", "Fonte"], health: "online", tips: 2 }, "Detalhes da live");
+    sections: ["Imagem", "Som", "Se algo der errado"], rows: ["Resolução", "Decodificação", "Composição", "Recebendo", "RTT ao servidor", "Perdidos", "NACK no intervalo", "Som", "Fonte"], health: "online", tips: 2 }, "Detalhes da live");
   assert.match(await focused(), /^Fechar detalhes/);
   await shot("ajuda-1440");
   // Copiar: o rótulo vira "Copiado" e volta depois de 2 s.
@@ -161,9 +161,9 @@ export async function checkWatch({ evaluate, send, viewport, output }) {
   await wait(2100);
   assert.equal(await evaluate(`${copyButton}.textContent`), "Copiar diagnóstico", "Copiado volta ao rótulo após 2 s");
   // Imagem parada: o ponto vira aviso e a frase diz desde quando.
-  await evaluate(`window.qaVideoStats = (last => () => last)(window.qaVideoStats()); true`);
+  await evaluate(`clearInterval(window.qaPaint); window.qaVideoStats = (last => () => last)(window.qaVideoStats()); true`);
   await until(`${q(".watch-diagnostics[open] .watch-health")}.dataset.state === "warn"`, "aviso de imagem travando");
-  assert.match(await evaluate(`${q(".watch-diagnostics[open] .watch-health")}.textContent`), /^Imagem travando desde \d\d:\d\d$/);
+  assert.match(await evaluate(`${q(".watch-diagnostics[open] .watch-health")}.textContent`), /^Sem novos quadros desde \d\d:\d\d$/);
   await evaluate(`${q(".watch-diagnostics[open] .watch-help-close")}.focus(); true`);
   await press("Escape", 27);
   assert.equal(await help(), null, "Esc fecha os detalhes antes de sair");

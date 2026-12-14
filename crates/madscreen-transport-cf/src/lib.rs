@@ -71,7 +71,7 @@ use libwebrtc::{
 };
 use reqwest::Method;
 use serde::Serialize;
-use signaling::{Generation, Heartbeat, StartResponse, Worker};
+use signaling::{StartResponse, Worker};
 use tokio::{
     sync::{oneshot, watch},
     task::JoinHandle,
@@ -899,19 +899,9 @@ async fn supervise(
         ) || disconnected_at
             .is_some_and(|at| at.elapsed() >= Duration::from_secs(10));
         if !reconnect && heartbeat_at.elapsed() >= Duration::from_secs(5) {
-            match worker
-                .request::<Heartbeat>(
-                    Method::POST,
-                    "/api/share/heartbeat",
-                    &Generation {
-                        generation: session.generation,
-                    },
-                )
-                .await
-            {
-                Ok(beat) => {
-                    reconnect = !beat.ok || beat.generation != session.generation;
-                    if beat.keyframe {
+            match worker.heartbeat(session.generation).await {
+                Ok(keyframe) => {
+                    if keyframe {
                         shared.keyframe_needed.store(true, Ordering::Release);
                     }
                     heartbeat_errors = 0;

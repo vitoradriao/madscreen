@@ -705,7 +705,8 @@ try {
   let renames=0;
   ownerClient.renameChannel=async(_server,_channel,name)=>{renames++;ownerSnapshot.servers[0]!.channels[0]!.name=name;return structuredClone(ownerSnapshot) as any;};
   const shareTargets:any[]=[];const rosterWatches:unknown[]=[];let accountOpened=0;
-  const ownerDirectory=createServers(ownerClient,{onWatch:stream=>{rosterWatches.push(stream);},onShare:target=>{shareTargets.push(target);},onSettings:()=>{accountOpened++;}});
+  const dockActions: string[] = [];
+  const ownerDirectory=createServers(ownerClient,{onShareControl:action=>dockActions.push(action),onWatch:stream=>{rosterWatches.push(stream);},onShare:target=>{shareTargets.push(target);},onSettings:()=>{accountOpened++;}});
   const ownerAlerts = document.body.lastElementChild as HTMLElement;
   ownerDirectory.select({serverId:"squad",serverName:"Squad",channelId:"general",channelName:"Geral"});
   document.body.append(ownerDirectory.root);ownerDirectory.update(ownerSnapshot as any);
@@ -1277,12 +1278,22 @@ try {
   check(ownerDirectory.root.querySelector('.channel-live-count')?.textContent==='2 ao vivo',"Lista lateral mostra quantidade de lives; espectadores permanecem nas miniaturas");
   ownerDirectory.setConnected(true);
   (window as any).directoryUiHtml=ownerDirectory.root.outerHTML;
-  ownerDirectory.setSharing(true);
+  const dockEnd = () => ownerDirectory.root.querySelector<HTMLButtonElement>(".share-dock .dock-end");
+  const dockStatus = {paused:false,muted:false,audio:true,privacy:true};
+  check(!dockEnd(), "Só o transmissor local vê o botão de encerrar");
+  for (const endAction of ["stop", "undo", "pending", "retry"] as const) {
+    ownerDirectory.setSharing(true, {...dockStatus,endAction});
+    check(!!dockEnd()?.getAttribute("aria-label") && !dockEnd()?.closest(".dock-live-card"), "Controle da live independente do botão que abre a transmissão");
+    dockEnd()?.click();
+  }
+  check(dockActions.join(",")==="stop,undo,retry", "Doca encerra, desfaz e tenta de novo sem repetir a parada pendente");
+  ownerDirectory.setSharing(true, {...dockStatus,endAction:"stop"});
   check(ownerDirectory.root.querySelector('.share-dock')?.textContent?.includes('Você está ao vivo') && !ownerDirectory.root.querySelector('.share-dock')?.textContent?.includes('Você não está ao vivo'), "Doca mostra o estado ativo durante a live");
   ownerDirectory.setPage("share");
   (window as any).liveDirectoryUiHtml=ownerDirectory.root.outerHTML;
   ownerDirectory.setPage("servers");
   ownerDirectory.setSharing(false);
+  check(!dockEnd(), "Encerramento some ao terminar a live");
   (window as any).mountMenuDirectory = () => {
     const menuDirectory = createServers(ownerClient, { onWatch() {}, onShare() {} });
     const server = structuredClone(ownerSnapshot.servers[0]!);
@@ -1563,7 +1574,7 @@ try {
   const diagnosticButton=slots[0]!.querySelector<HTMLButtonElement>('.watch-diagnostics button[title^="Copie logo"]')!;
   const help=slots[0]!.querySelector<HTMLDetailsElement>('.watch-diagnostics')!;
   const infoButton=slots[0]!.querySelector<HTMLButtonElement>('.controls button[aria-label^="Detalhes da live"]')!;
-  check(!help.open && help.querySelectorAll('dd').length===7 && infoButton.getAttribute('aria-expanded')==='false',"Estatísticas e diagnóstico ficam sob demanda, fora do vídeo");
+  check(!help.open && help.querySelectorAll('dd').length===9 && infoButton.getAttribute('aria-expanded')==='false',"Estatísticas e diagnóstico ficam sob demanda, fora do vídeo");
   infoButton.click();
   check(help.open && infoButton.getAttribute('aria-expanded')==='true' && help.querySelector('.watch-health')?.textContent!=='',"Detalhes da live abrem por ação, com o i marcado e o estado em palavra, sem interromper a live");
   check(soundTip(layout.root).includes("(S troca)"), "Duas lives mostram o atalho de mistura na dica de som");
@@ -1972,8 +1983,8 @@ try {
       "Tela 07 sem AV1 mostra cartão e texto esperado");
     check(av1Layout.root.querySelector(".watch-compact-time:not([hidden])")?.textContent === "1:24:08",
       `Tela 07 sem AV1 mantém tempo da live (${av1Layout.root.querySelector(".watch-compact-time")?.textContent} hidden=${av1Layout.root.querySelector<HTMLElement>(".watch-compact-time")?.hidden})`);
-    check(av1Layout.root.querySelector(".watch-quality:not([hidden])")?.textContent === "Auto  1080p",
-      `Tela 07 sem AV1 mantém Auto 1080p (${av1Layout.root.querySelector(".watch-quality")?.textContent} hidden=${av1Layout.root.querySelector<HTMLElement>(".watch-quality")?.hidden})`);
+    check(av1Layout.root.querySelector(".watch-quality:not([hidden])")?.textContent === "1080p",
+      `Tela 07 sem AV1 mantém 1080p (${av1Layout.root.querySelector(".watch-quality")?.textContent} hidden=${av1Layout.root.querySelector<HTMLElement>(".watch-quality")?.hidden})`);
     check(av1Layout.root.querySelector(".watch-metadata")?.textContent === "Neon Run — capítulo 4"
       && Boolean(av1Layout.root.querySelector(".watch-spectators")?.textContent?.includes("3 assistindo")),
       `Tela 07 sem AV1 mostra subtítulo e 3 assistindo (${av1Layout.root.querySelector(".watch-metadata")?.textContent} / ${av1Layout.root.querySelector(".watch-spectators")?.textContent})`);

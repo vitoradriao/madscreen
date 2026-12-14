@@ -391,6 +391,17 @@ try {
       })))`);
       const picture=await send('Page.captureScreenshot',{format:'png'});
       await writeFile(path.join(output,name+'.png'),Buffer.from(picture.data,'base64'));
+      if (html === 'shareLiveHtml') {
+        const clip = await evaluate(`(() => {
+          const dock = document.querySelector(".share-dock"), stop = dock.querySelector(".dock-end").getBoundingClientRect();
+          const r = dock.getBoundingClientRect(), card = dock.querySelector(".dock-live-card").getBoundingClientRect();
+          if (stop.left < card.right || stop.width < 36 || stop.height < 36 || stop.right > r.right || stop.bottom > r.bottom) return null;
+          return { x: r.left - 8, y: r.top - 8, width: r.width + 16, height: r.height + 16, scale: 2 };
+        })()`);
+        if (!clip) throw Error('O botão de encerrar precisa caber ao lado do cartão da live');
+        const dock = await send('Page.captureScreenshot', {format:'png',clip});
+        await writeFile(path.join(output,'dock-encerrar.png'),Buffer.from(dock.data,'base64'));
+      }
       if(fit.length)throw Error('Controles fora da janela de 1440×900 em '+name+': '+fit.join(' | '));
     }
     await evaluate(`document.getElementById('share-screens-qa').remove()`);

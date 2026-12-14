@@ -626,6 +626,7 @@ export function createShareView(navigation: { onBack?(): void; onOpen?(): void; 
     else if (!probe) connectionStatus.textContent = "Sem medição antes da live";
     else if (use <= 0) connectionStatus.textContent = "Envio medido";
     else if (belowUltraMinimum) connectionStatus.textContent = "O envio medido está abaixo do recomendado para Ultra";
+    else if (available >= use && available * 0.75 < use) connectionStatus.textContent = "Pouca margem de envio. Considere reduzir a resolução.";
     else connectionStatus.textContent = available >= use
       ? "O envio medido comporta a taxa escolhida" : "O envio medido está abaixo da taxa escolhida";
     retest.disabled = probePending || phase !== "idle";
@@ -910,9 +911,13 @@ export function createShareView(navigation: { onBack?(): void; onOpen?(): void; 
     confirmedSound = soundChoice(source);
     activeDestination = target;
     liveUltra = ultraEnabled && gpuInfo?.nvenc_available !== false;
+    // Treat a recent HTTP probe only as a startup hint. The media path can recover above it.
+    const measured = !probePending && probe && Date.now() >= probe.at && Date.now() - probe.at < 60_000
+      && Number.isFinite(probe.upload_bps) && probe.upload_bps > 0
+      ? Math.min(0xffff_ffff, Math.floor(probe.upload_bps)) : undefined;
     await startShareCloudflare(height, fps, source, WORKER_URL, client.token, source.audio,
       "sessionId" in target ? undefined : target.channelId, fpsEdited,
-      "sessionId" in target ? target.sessionId : undefined, liveUltra, av1);
+      "sessionId" in target ? target.sessionId : undefined, liveUltra, av1, measured);
   }
 
   async function prepareSource() {

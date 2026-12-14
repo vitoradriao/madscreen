@@ -279,7 +279,7 @@ export async function checkShareFlow(check: (condition: unknown, name: string) =
       radio("720p").click(); await flush();
       check(metrics().includes("6,2"), "Trocar para 720p recalcula Esta live usa para 6,2 Mb/s");
       const probeStatus = () => document.querySelector(".pk-side .share-test-status")?.textContent;
-      check(probeStatus()?.includes("comporta"), "O envio medido comporta a taxa de 720p");
+      check(probeStatus()?.includes("Pouca margem"), "O envio comporta 720p com pouca margem");
       radio("1080p").click(); await flush();
       check(metrics().includes("14,0"), "Trocar para 1080p recalcula Esta live usa para 14,0 Mb/s");
       check(probeStatus()?.includes("abaixo"), "O mesmo envio fica abaixo da taxa de 1080p");
@@ -301,6 +301,7 @@ export async function checkShareFlow(check: (condition: unknown, name: string) =
       check(ultraBitrateBps(6_200_000) === 7_100_000 && ultraBitrateBps(14_000_000) === 16_000_000 && ultraBitrateBps(24_900_000) === 28_500_000, "Paridade Ultra TS/Rust para 720p60, 1080p60 e 1440p60");
       const testPanel = document.querySelector<HTMLElement>(".pk-side .share-test")!;
       goBtn.click(); await flush();
+      check(starts.at(-1)?.measuredUploadBps === Math.floor(2 * 1024 * 1024 * 8 / 2.15), "Medição recente acompanha o início da live");
       check(starts.at(-1)?.ultra === true, "Ligar Ultra envia ultra:true ao engine");
       ultraFlowView.update({ phase: "live", session_id: 21, width: 1920, height: 1080, source_width: 1920, source_height: 1080, fps: 60, fps_target: 60, bitrate_bps: 16_000_000, bitrate_target_bps: 16_000_000, publishing: true, publishing_connected: true, source: "Fonte do fluxo", encoder: "NVENC", audio_active: 1, level: 42, profile_level_id: "42e02a", message: null, message_is_error: false, diagnostic: null }); await flush();
       const livePill = ultraFlowView.root.querySelector<HTMLElement>(".share-live-top .ultra-pill")!;

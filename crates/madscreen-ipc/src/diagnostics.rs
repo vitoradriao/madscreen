@@ -55,6 +55,23 @@ pub struct TuningDecision {
     pub reason: String,
 }
 
+/// Trigger armed when the encoder returned this frame. Correlation only:
+/// an asynchronous encoder may already have a keyframe in flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyframeTrigger {
+    Requested,
+    Idle,
+    Unarmed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyframeObservation {
+    pub at_ms: u64,
+    pub bytes: usize,
+    pub trigger: KeyframeTrigger,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PublisherSample {
     pub schema: u32,
@@ -84,6 +101,8 @@ pub struct PublisherSample {
     pub inflight: usize,
     pub bytes_produced: u64,
     pub keyframes_produced: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_keyframe: Option<KeyframeObservation>,
     pub last_au_bytes: usize,
     pub max_au_bytes: usize,
     pub capture_to_au_max_ms: f64,
@@ -320,6 +339,24 @@ mod tests {
         };
         let restored: PublisherSample = serde_json::from_str(&serde_json::to_string(&sample)?)?;
         assert_eq!(restored.ultra_tuning, sample.ultra_tuning);
+        Ok(())
+    }
+    #[test]
+    fn keyframe_observation_is_optional_on_the_wire() -> Result<(), Box<dyn std::error::Error>> {
+        let mut sample = PublisherSample::default();
+        let old = serde_json::to_value(&sample)?;
+        assert!(old.get("last_keyframe").is_none());
+        assert_eq!(
+            serde_json::from_value::<PublisherSample>(old)?.last_keyframe,
+            None
+        );
+        sample.last_keyframe = Some(KeyframeObservation {
+            at_ms: 250,
+            bytes: 130_000,
+            trigger: KeyframeTrigger::Requested,
+        });
+        let restored: PublisherSample = serde_json::from_value(serde_json::to_value(&sample)?)?;
+        assert_eq!(restored.last_keyframe, sample.last_keyframe);
         Ok(())
     }
     #[test]

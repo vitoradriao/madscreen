@@ -312,6 +312,8 @@ pub struct Options {
     /// Recalcula o bitrate pela saida efetiva; CLI/IPC sem bitrate explicito.
     #[arg(skip)]
     pub bitrate_auto: bool,
+    #[arg(skip)]
+    pub measured_upload_bps: Option<u32>,
     #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
     pub vbv_frames: u32,
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=2000))]
@@ -488,6 +490,17 @@ pub struct Options {
     pub identity: String,
 }
 impl Options {
+    /// Preserve the resolution-based ceiling for subsequent WebRTC feedback.
+    pub fn startup_rate(&self, cap: u32) -> u32 {
+        if !self.bitrate_auto || self.rate_policy != RatePolicyArg::AbsoluteRamp {
+            return cap;
+        }
+        madscreen_ipc::plan_ultra_cap(cap, self.measured_upload_bps)
+            .cap_bps
+            .max(1_000_000)
+            .min(cap)
+    }
+
     pub fn governor_enabled(
         &self,
         kind: madscreen_encode::backend::BackendKind,
@@ -867,6 +880,21 @@ mod tests {
         assert_eq!(config.clamp_h264_bitrate(), None);
         config.h264_level = Some(31);
         assert_eq!(config.clamp_h264_bitrate(), Some((18_000_000, 17_500_000)));
+        Ok(())
+    }
+
+    #[test]
+    fn startup_rate_honors_fresh_probe_without_changing_cap() -> anyhow::Result<()> {
+        let mut opts = Options::try_parse_from(["encode"])?;
+        opts.bitrate_auto = true;
+        assert_eq!(opts.startup_rate(16_000_000), 16_000_000);
+        opts.measured_upload_bps = Some(12_000_000);
+        assert_eq!(opts.startup_rate(16_000_000), 9_000_000);
+        assert_eq!(opts.startup_rate(6_500_000), 6_500_000);
+        opts.measured_upload_bps = Some(1);
+        assert_eq!(opts.startup_rate(14_000_000), 1_000_000);
+        opts.bitrate_auto = false;
+        assert_eq!(opts.startup_rate(14_000_000), 14_000_000);
         Ok(())
     }
 
