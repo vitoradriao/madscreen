@@ -25,7 +25,16 @@ export interface FriendView extends UserView {
   online: boolean;
   live: LiveInfo | null;
 }
+export interface FriendServerInvite {
+  id: string;
+  serverId: string;
+  serverName: string;
+  friendId: string;
+  incoming: boolean;
+  expiresAt: number;
+}
 export interface Snapshot {
+  serverInvites?: FriendServerInvite[];
   me: UserView;
   friends: FriendView[];
   incoming: UserView[];
@@ -248,6 +257,10 @@ export class MadClient {
     if (result.token && result.exp) this.setSession({ token: result.token, exp: result.exp, user: result.user });
   };
   friends = () => this.request<Snapshot>("GET", "/api/friends");
+  inviteFriend = (friendId: string, serverId: string) =>
+    this.request<Snapshot>("POST", "/api/friends/server-invites", { friendId, serverId });
+  answerServerInvite = (id: string, action: "accept" | "decline" | "cancel") =>
+    this.request<Snapshot>("POST", "/api/friends/server-invites/answer", { id, action });
   requestFriend = (username: string) => this.request<Snapshot>("POST", "/api/friends/request", { username });
   acceptFriend = (id: string) => this.request<Snapshot>("POST", "/api/friends/accept", { id });
   declineFriend = (id: string) => this.request<Snapshot>("POST", "/api/friends/decline", { id });

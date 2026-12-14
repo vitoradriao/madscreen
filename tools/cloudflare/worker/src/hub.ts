@@ -40,6 +40,7 @@ export interface Snapshot {
   incoming: UserView[];
   outgoing: UserView[];
   servers: ReturnType<ServerDirectory["list"]>;
+  serverInvites: { id: string; serverId: string; serverName: string; friendId: string; incoming: boolean; expiresAt: number }[];
   destination?: InviteDestination;
   inviter?: string;
   inviteStatus?: "accepted" | "already_redeemed";
@@ -347,7 +348,7 @@ export class HubDO extends DurableObject<Env> {
       }
     }
     friends.sort((x, y) => Number(y.live !== null) - Number(x.live !== null) || Number(y.online) - Number(x.online) || x.displayName.localeCompare(y.displayName));
-    return { me: this.view(me), friends, incoming, outgoing, servers: this.directory.list(uid, id => this.online(id)),
+    return { me: this.view(me), friends, incoming, outgoing, serverInvites: this.serverInvites(uid), servers: this.directory.list(uid, id => this.online(id)),
       directSessions: this.direct.list(uid).filter(row => !this.direct.expired(row)).map(row => ({ id: row.id, peerId: row.a === uid ? row.b : row.a, reconnecting: row.absent_a !== null || row.absent_b !== null, declined: (row.a === uid ? row.declined_a : row.declined_b) === 1 })) };
   }
 
@@ -553,6 +554,7 @@ export class HubDO extends DurableObject<Env> {
     const memberships = this.sql.exec<{ server_id: string }>("SELECT server_id FROM members WHERE user_id = ?", uid).toArray();
     for (const membership of memberships) this.directory.leave(uid, membership.server_id);
     for (const table of ["identities", "invites", "live", "handoff", "session_cutoffs"]) this.sql.exec(`DELETE FROM ${table} WHERE user_id = ?`, uid);
+    this.sql.exec("DELETE FROM friend_server_invites WHERE sender = ? OR recipient = ?", uid, uid);
     this.sql.exec("DELETE FROM friends WHERE a = ? OR b = ?", uid, uid);
     this.sql.exec("DELETE FROM users WHERE id = ?", uid);
     for (const socket of this.ctx.getWebSockets(`u:${uid}`)) {
@@ -613,6 +615,7 @@ export class HubDO extends DurableObject<Env> {
     this.require(uid);
     const [a, b] = this.pair(uid, otherId);
     this.sql.exec("DELETE FROM friends WHERE a = ? AND b = ?", a, b);
+    this.sql.exec("DELETE FROM friend_server_invites WHERE (sender = ?1 AND recipient = ?2) OR (sender = ?2 AND recipient = ?1)", uid, otherId);
     this.direct.endFor(uid, otherId);
     await this.scheduleDirect();
     this.push(uid);
@@ -621,6 +624,63 @@ export class HubDO extends DurableObject<Env> {
   }
 
   // ---- convites -----------------------------------------------------------------------------
+
+  // These invitations are addressed to a specific account and never create a public link.
+  private serverInvites(uid: string): Snapshot["serverInvites"] {
+    return this.sql.exec<{ id: string; serverId: string; serverName: string; sender: string; recipient: string; expiresAt: number }>(
+      `SELECT i.id, i.server_id AS serverId, s.name AS serverName, i.sender, i.recipient, i.expires AS expiresAt
+       FROM friend_server_invites i JOIN servers s ON s.id = i.server_id
+       WHERE (i.sender = ?1 OR i.recipient = ?1) AND i.expires > ?2 ORDER BY i.expires DESC, i.id`, uid, now(),
+    ).toArray().map(({ sender, recipient, ...invite }) => ({
+      ...invite, friendId: sender === uid ? recipient : sender, incoming: recipient === uid,
+    }));
+  }
+
+  async inviteFriend(uid: string, friendInput: unknown, serverInput: unknown): Promise<Snapshot> {
+    await this.rateLimit(`invite:${uid}`, 20, 600);
+    this.require(uid);
+    const friendId = textField(friendInput, 64);
+    const serverId = textField(serverInput, 64);
+    if (this.friendshipStatus(uid, friendId)?.status !== "accepted") {
+      throw new ApiError(403, "amizade_obrigatoria", "Só é possível convidar amigos confirmados.");
+    }
+    this.directory.inviteTarget(uid, serverId);
+    if (this.directory.isMember(friendId, serverId)) throw new ApiError(409, "ja_membro", "Seu amigo já está neste servidor.");
+    this.sql.exec("DELETE FROM friend_server_invites WHERE expires <= ?", now());
+    if (!this.sql.exec("SELECT id FROM friend_server_invites WHERE server_id = ? AND sender = ? AND recipient = ?", serverId, uid, friendId).toArray().length) {
+      this.assertInviteQuota(uid);
+      this.sql.exec("INSERT INTO friend_server_invites (id, server_id, sender, recipient, expires) VALUES (?, ?, ?, ?, ?)",
+        crypto.randomUUID(), serverId, uid, friendId, now() + INVITE_TTL);
+    }
+    this.push(friendId);
+    this.push(uid);
+    return this.snapshot(uid);
+  }
+
+  async answerServerInvite(uid: string, idInput: unknown, action: unknown): Promise<Snapshot> {
+    this.require(uid);
+    const id = textField(idInput, 64);
+    if (action !== "accept" && action !== "decline" && action !== "cancel") invalidBody();
+    const result = this.ctx.storage.transactionSync(() => {
+      const row = this.sql.exec<{ server_id: string; sender: string; recipient: string }>(
+        "SELECT server_id, sender, recipient FROM friend_server_invites WHERE id = ? AND expires > ?", id, now(),
+      ).toArray()[0];
+      if (!row || (action === "cancel" ? row.sender : row.recipient) !== uid) {
+        throw new ApiError(404, "convite_indisponivel", "Este convite expirou ou não está mais disponível.");
+      }
+      if (action === "accept") {
+        if (this.friendshipStatus(uid, row.sender)?.status !== "accepted") throw new ApiError(403, "amizade_obrigatoria", "A amizade terminou.");
+        const destination = this.directory.inviteTarget(row.sender, row.server_id);
+        this.directory.join(uid, destination);
+        return { destination, peer: row.sender };
+      }
+      this.sql.exec("DELETE FROM friend_server_invites WHERE id = ?", id);
+      return { peer: action === "cancel" ? row.recipient : row.sender };
+    });
+    if (result.destination) this.pushWithFriends(uid);
+    else { this.push(uid); this.push(result.peer); }
+    return { ...this.snapshot(uid), ...(result.destination ? { destination: result.destination } : {}) };
+  }
 
   async createInvite(uid: string, serverInput?: unknown, channelInput?: unknown, kind: unknown = "server",
     options: { expiresInDays?: unknown; maxUses?: unknown } = {}) {
@@ -655,7 +715,7 @@ export class HubDO extends DurableObject<Env> {
   }
 
   private assertInviteQuota(uid: string): void {
-    const active = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM invites WHERE user_id = ? AND uses < max_uses AND revoked = 0 AND expires > ?", uid, now()).toArray()[0]?.n ?? 0;
+    const active = this.sql.exec<{ n: number }>("SELECT (SELECT COUNT(*) FROM invites WHERE user_id = ?1 AND uses < max_uses AND revoked = 0 AND expires > ?2) + (SELECT COUNT(*) FROM friend_server_invites WHERE sender = ?1 AND expires > ?2) AS n", uid, now()).toArray()[0]?.n ?? 0;
     if (active >= MAX_ACTIVE_INVITES) throw new ApiError(429, "limite_convites", "Você já tem convites demais ativos. Aguarde algum expirar.");
   }
 
@@ -732,7 +792,7 @@ export class HubDO extends DurableObject<Env> {
     let notify: string[] = [];
     switch (action) {
       case "create": destination = this.directory.create(uid, value); break;
-      case "rename": this.directory.rename(uid, target, value); notify = this.directory.memberIds(target); break;
+      case "rename": this.directory.rename(uid, target, value); notify = [...this.directory.memberIds(target), ...this.directory.invitedPeers(target)]; break;
       case "remove": cleanup = this.directory.remove(uid, target); break;
       case "channel_create": this.directory.createChannel(uid, target, value); notify = this.directory.memberIds(target); break;
       case "channel_rename": notify = this.directory.memberIds(this.directory.renameChannel(uid, target, value)); break;

@@ -769,3 +769,100 @@ test("desfazer revogação exige token e ator da revogação atual e restaura o 
     await assert.rejects(hub.restoreInvite(quota, many[0].code, quotaToken), failure("limite_convites"));
   } finally { Date.now = originalNow; f.db.close(); }
 });
+
+test("convite direto de servidor chega offline, exige amizade e só o destinatário aceita", async () => {
+  const f = database();
+  try {
+    let hub = f.open();
+    const ana = await oauth(hub, "ana"), bia = await oauth(hub, "bia"), carol = await oauth(hub, "carol");
+    const { serverId } = (await hub.changeDirectory(ana, "create", "", "Clube")).snapshot.destination;
+    const path = "/api/friends/server-invites";
+    const send = () => api(f, ana, "POST", path, { friendId: bia, serverId });
+    await hub.requestFriend(ana, "bia");
+    assert.equal((await send()).status, 403);
+    await hub.answerRequest(bia, ana, true);
+    await assert.rejects(hub.inviteFriend(bia, ana, serverId), failure("sem_acesso_servidor"));
+    const sent = await (await send()).json();
+    const [invite] = sent.serverInvites;
+    assert.equal(invite.incoming, false);
+    assert.equal(invite.friendId, bia);
+    assert.deepEqual((await (await send()).json()).serverInvites, [invite]);
+    assert.deepEqual((await hub.friends(carol)).serverInvites, []);
+    assert.deepEqual(await hub.listInvites(ana, serverId), []);
+    hub = f.open();
+    const before = await hub.friends(bia);
+    assert.equal(before.servers.length, 0);
+    assert.deepEqual(before.serverInvites, [{ ...invite, incoming: true, friendId: ana }]);
+    const answer = (uid, action) => api(f, uid, "POST", path + "/answer", { id: invite.id, action });
+    for (const [uid, action] of [[carol,"accept"], [ana,"accept"], [bia,"cancel"], [ana,"decline"]]) {
+      assert.equal((await answer(uid, action)).status, 404);
+    }
+    const joined = await (await answer(bia, "accept")).json();
+    assert.equal(joined.destination.serverId, serverId);
+    assert.equal(joined.servers[0].role, "member");
+    assert.deepEqual(joined.serverInvites, []);
+    assert.deepEqual((await hub.friends(ana)).serverInvites, []);
+    assert.equal((await answer(bia, "accept")).status, 404);
+    assert.equal((await send()).status, 409);
+  } finally { f.db.close(); }
+});
+
+test("convite de servidor atualiza por socket e não sobrevive a cancelamento, recusa, expiração, saída ou desfazer amizade", async () => {
+  const f = database();
+  try {
+    const hub = f.open(), ana = await oauth(hub,"ana"), bia = await oauth(hub,"bia"), carol = await oauth(hub,"carol");
+    const { serverId } = (await hub.changeDirectory(carol, "create", "", "Grupo")).snapshot.destination;
+    await hub.redeemInvite(ana, "test", (await hub.createInvite(carol,serverId)).code);
+    await hub.requestFriend(ana, "bia");
+    await hub.answerRequest(bia, ana, true);
+    const messages = [];
+    online(f,bia).send = msg => messages.push(JSON.parse(msg));
+    const send = async () => (await hub.inviteFriend(ana, bia, serverId)).serverInvites[0].id;
+    const stale = async id => {
+      assert.deepEqual((await hub.friends(bia)).serverInvites, []);
+      await assert.rejects(hub.answerServerInvite(bia, id, "accept"), failure("convite_indisponivel"));
+    };
+    let id = await send();
+    assert.equal(messages.at(-1).serverInvites[0].serverName, "Grupo");
+    await hub.answerServerInvite(ana,id,"cancel");
+    assert.deepEqual(messages.at(-1).serverInvites, []);
+    await stale(id);
+    id = await send();
+    await hub.answerServerInvite(bia,id,"decline");
+    await stale(id);
+    id = await send();
+    f.db.prepare("UPDATE friend_server_invites SET expires = 0 WHERE id = ?").run(id);
+    await stale(id);
+    id = await send();
+    await hub.removeFriend(ana, bia);
+    await hub.requestFriend(bia, "ana");
+    await hub.answerRequest(ana, bia, true);
+    await stale(id);
+    id = await send();
+    await hub.changeDirectory(ana,"leave",serverId);
+    assert.deepEqual(messages.at(-1).serverInvites, []);
+    await stale(id);
+  } finally { f.db.close(); }
+});
+
+test("entrada por link resolve convites de amigos e um convite antigo nunca permite reentrar", async () => {
+  const f = database();
+  try {
+    const hub = f.open(), ana = await oauth(hub, "ana"), bia = await oauth(hub, "bia");
+    await hub.requestFriend(ana, "bia");
+    await hub.answerRequest(bia, ana, true);
+    const { serverId } = (await hub.changeDirectory(ana, "create", "", "Grupo")).snapshot.destination;
+    const old = (await hub.inviteFriend(ana,bia,serverId)).serverInvites[0];
+    await hub.changeDirectory(ana,"rename",serverId,"Grupo novo");
+    assert.equal((await hub.friends(bia)).serverInvites[0].serverName, "Grupo novo");
+    const link = await hub.createInvite(ana,serverId);
+    const joined = await hub.redeemInvite(bia,"fixture",link.code);
+    assert.deepEqual(joined.serverInvites, []);
+    await hub.changeDirectory(bia,"leave",serverId);
+    await assert.rejects(hub.answerServerInvite(bia,old.id,"accept"), failure("convite_indisponivel"));
+    await hub.inviteFriend(ana,bia,serverId);
+    await hub.changeDirectory(ana,"remove",serverId);
+    assert.deepEqual((await hub.friends(bia)).serverInvites, []);
+    assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM friend_server_invites").get().n, 0);
+  } finally { f.db.close(); }
+});

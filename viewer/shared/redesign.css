@@ -715,6 +715,20 @@
 .friends-search > .input { width: 100%; padding-left: var(--sp-7); }
 .friends-toolbar .segmented { width: auto; flex-shrink: 0; }
 .friends-space > .card { padding: var(--sp-5); }
+.friends-space > .stack { container-type: inline-size; min-width: 0; }
+.friends-space .list-row { flex-wrap: wrap; }
+.friends-space .list-row > .grow { min-width: min(120px, 100%); }
+.friend-invite-badge { position: absolute; top: -2px; right: -2px; width: 13px; height: 13px; border: 2px solid var(--bg-rail); border-radius: 50%; background: var(--accent); }
+.friend-invite-dialog { overflow-wrap: anywhere; }
+.friend-invite-dialog [role="status"]:empty { display: none; }
+.friend-server-choices { max-height: 48vh; overflow-y: auto; }
+.friend-server-choices .grow { min-width: 0; display: block; }
+.friend-server-mark { display: grid; flex: none; place-items: center; width: 34px; height: 34px; border-radius: var(--r-md); background: var(--tint); color: var(--tint-fg); font-size: var(--fs-xs); font-weight: 600; }
+@container (max-width: 480px) {
+  .friends-space .list-row > .grow { flex-basis: calc(100% - 64px); }
+  .friends-space .list-row { gap: var(--sp-2); }
+  .friends-space .list-row .btn.sm { padding-inline: var(--sp-2); }
+}
 .friends-empty { min-height: 260px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-3); padding: var(--sp-6); text-align: center; }
 .friends-empty > span > .icon { width: 40px; height: 40px; color: var(--text-3); margin-bottom: var(--sp-2); }
 .friends-empty > h2 { font-size: var(--fs-xl); }

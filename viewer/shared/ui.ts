@@ -1,5 +1,5 @@
 // Componentes de interface compartilhados (app Tauri e viewer web): entrar, amigos e assistir.
-import { ApiFailure, clearPkce, savedPkce, pendingInvite, rememberInvite, WatchSession, type FriendView, type InviteDestination, type InvitePreview, type MadClient, type ServerChannel, type Snapshot, type UserView, type WatchState, type WatchStats, type VideoQuality } from "./client";
+import { ApiFailure, clearPkce, savedPkce, pendingInvite, rememberInvite, WatchSession, type FriendView, type FriendServerInvite, type InviteDestination, type InvitePreview, type MadClient, type ServerChannel, type Snapshot, type UserView, type WatchState, type WatchStats, type VideoQuality } from "./client";
 import { ago, banner, copyText, el, initials, segmented, svg, setTint } from "./dom";
 import { icon } from "./icons";
 import { videoTheme } from "./theme";
@@ -426,6 +426,97 @@ export function createFriends(client: MadClient, handlers: { onWatch(friend: Fri
       .finally(() => { inviteButton.disabled = false; });
   });
 
+  let invitationDialog: HTMLDialogElement | null = null;
+  const answering = new Set<string>();
+  function chooseInviteServer(friend: FriendView): void {
+    if (!current?.servers?.length || invitationDialog) return;
+    const direct = current.serverInvites !== undefined;
+    const title = el("h2", { id: nextFieldId(), textContent: `Convidar ${friend.displayName} para um servidor` });
+    const details = el("p", { class: "small muted", textContent: direct
+      ? `@${friend.username} pode aceitar em Amigos por até 7 dias.`
+      : "O envio direto ainda não está disponível. Copie um link de uso único e envie ao seu amigo." });
+    const choices = el("div", { class: "list friend-server-choices" });
+    const notice = el("div", { role: "status" });
+    const close = el("button", { type: "button", class: "btn", textContent: "Fechar" });
+    const dialog = el("dialog", { class: "server-dialog friend-invite-dialog" },
+      el("div", { class: "stack" }, title, details, choices, notice, el("div", { class: "row" }, close)));
+    dialog.setAttribute("aria-labelledby", title.id);
+    invitationDialog = dialog;
+    close.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => { dialog.remove(); invitationDialog = null; }, { once: true });
+    let sending = false;
+    for (const server of current.servers) {
+      const joined = server.members.some(member => member.id === friend.id);
+      const sent = current.serverInvites?.some(i => !i.incoming && i.friendId === friend.id && i.serverId === server.id && i.expiresAt * 1000 > Date.now());
+      const label = joined ? "Já é membro" : sent ? "Enviado" : direct ? "Convidar" : "Copiar link";
+      const send = el("button", { type: "button", class: "btn sm", textContent: label, disabled: joined || sent,
+        ariaLabel: `${label} · ${server.name}` });
+      const mark = el("span", { class: "friend-server-mark", textContent: initials(server.name), ariaHidden: "true" });
+      setTint(mark, server.id);
+      choices.append(el("div", { class: "list-row" }, mark,
+        el("strong", { class: "grow name", textContent: server.name, title: server.name }), send));
+      send.addEventListener("click", async () => {
+        if (sending) return;
+        sending = true;
+        send.disabled = true;
+        send.textContent = direct ? "Enviando…" : "Gerando…";
+        notice.replaceChildren();
+        try {
+          if (direct) {
+            const next = await client.inviteFriend(friend.id, server.id);
+            if (disposed) return;
+            apply(next);
+            say("ok", `Convite para ${server.name} enviado a ${friend.displayName}.`);
+            dialog.close();
+          } else {
+            const invite = await client.createInvite(server.id, undefined, { maxUses: 1 });
+            if (disposed || !dialog.open) return;
+            const copied = await copyText(invite.link);
+            notice.replaceChildren(banner("ok", copied ? "Link copiado. Envie ao seu amigo." : invite.link));
+            send.textContent = "Link criado";
+          }
+        } catch (error) {
+          send.disabled = false;
+          send.textContent = label;
+          if (dialog.open) notice.replaceChildren(banner("error", errorText(error)));
+          else if (!disposed) say("error", errorText(error));
+        } finally { sending = false; }
+      });
+    }
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  function inviteRow(invite: FriendServerInvite, friend: FriendView): HTMLElement {
+    const row = el("div", { class: "list-row friend-invitation" }, avatar(friend),
+      el("div", { class: "grow" }, el("div", { class: "name", textContent: invite.serverName, title: invite.serverName }),
+        el("div", { class: "sub", textContent: invite.incoming ? `Convite de ${friend.displayName}` : `Enviado a ${friend.displayName}` })));
+    const respond = (label: string, action: "accept" | "decline" | "cancel") => {
+      const button = el("button", { type: "button", class: "btn sm" + (action === "accept" ? " primary" : ""),
+        textContent: label, ariaLabel: `${label} · ${invite.serverName}`, disabled: answering.has(invite.id) });
+      button.addEventListener("click", async () => {
+        if (answering.has(invite.id)) return;
+        answering.add(invite.id);
+        for (const control of row.querySelectorAll("button")) control.disabled = true;
+        try {
+          const next = await client.answerServerInvite(invite.id, action);
+          if (disposed) return;
+          apply(next);
+          if (action !== "accept") say("ok", action === "decline" ? "Convite recusado." : "Convite cancelado.");
+        } catch (error) {
+          if (!disposed) say("error", errorText(error));
+        } finally {
+          answering.delete(invite.id);
+          if (current?.serverInvites?.some(item => item.id === invite.id)) { fingerprint = ""; update(current); }
+        }
+      });
+      row.append(button);
+    };
+    if (invite.incoming) { respond("Recusar", "decline"); respond("Entrar", "accept"); }
+    else respond("Cancelar", "cancel");
+    return row;
+  }
+
   function friendRow(friend: FriendView): HTMLElement {
     const live = friend.live;
     const name = el("div", { class: "row nowrap tight-row" }, el("span", { class: "name", textContent: friend.displayName }), live ? el("span", { class: "badge live", textContent: "Ao vivo" }) : null);
@@ -439,6 +530,12 @@ export function createFriends(client: MadClient, handlers: { onWatch(friend: Fri
     const choose = el("button", { class: "btn ghost sm", type: "button", textContent: "Abrir", ariaLabel: `Abrir perfil de ${friend.displayName}` });
     choose.addEventListener("click", () => { selectedId = friend.id; fingerprint = ""; if (current) update(current); });
     row.append(choose);
+    if (current?.servers?.length) {
+      const invite = el("button", { class: "btn sm friend-invite", type: "button", title: "Convidar para servidor",
+        ariaLabel: `Convidar ${friend.displayName} para um servidor` }, svg(icon("userPlus", "sm")), "Convidar");
+      invite.addEventListener("click", () => chooseInviteServer(friend));
+      row.append(invite);
+    }
     if (live) {
       const watch = el("button", { class: "btn primary sm", type: "button" }, svg(icon("play", "sm")), "Assistir");
       watch.addEventListener("click", () => handlers.onWatch(friend));
@@ -488,7 +585,7 @@ export function createFriends(client: MadClient, handlers: { onWatch(friend: Fri
   function update(snapshot: Snapshot): void {
     if (disposed) return;
     current = snapshot;
-    const nextFingerprint = JSON.stringify([snapshot.friends, snapshot.incoming, snapshot.outgoing, snapshot.directSessions, selectedId, filter, search.value]);
+    const nextFingerprint = JSON.stringify([snapshot.friends, snapshot.incoming, snapshot.outgoing, snapshot.directSessions, snapshot.serverInvites, !!snapshot.servers?.length, selectedId, filter, search.value]);
     if (fingerprint === nextFingerprint) {
       refreshAges();
       return;
@@ -499,11 +596,21 @@ export function createFriends(client: MadClient, handlers: { onWatch(friend: Fri
     const live = matches.filter(friend => friend.live && filter !== "pending");
     const online = matches.filter(friend => !friend.live && friend.online && filter !== "pending");
     const offline = matches.filter(friend => !friend.live && !friend.online && filter === "all");
+    const received: HTMLElement[] = [], sent: HTMLElement[] = [];
+    if (filter !== "online") {
+      const peers = new Map(matches.map(friend => [friend.id, friend]));
+      for (const invite of snapshot.serverInvites ?? []) {
+        const peer = peers.get(invite.friendId);
+        if (peer && invite.expiresAt * 1000 > Date.now()) (invite.incoming ? received : sent).push(inviteRow(invite, peer));
+      }
+    }
     const blocks = [
+      section("Convites de servidor", received.length, received),
       filter !== "online" ? section("Pedidos recebidos", snapshot.incoming.length, snapshot.incoming.map((user) => requestRow(user, true))) : null,
       section("Ao vivo agora", live.length, live.map(friendRow)),
       section("Online", online.length, online.map(friendRow), snapshot.friends.length ? undefined : "Você ainda não tem amigos. Adicione por nome de usuário ou envie um link de convite."),
       section("Offline", offline.length, offline.map(friendRow)),
+      section("Convites de servidor enviados", sent.length, sent),
       filter !== "online" ? section("Pedidos enviados", snapshot.outgoing.length, snapshot.outgoing.map((user) => requestRow(user, false))) : null,
     ];
     const visibleBlocks = blocks.filter((block): block is HTMLElement => block !== null);
@@ -526,6 +633,11 @@ export function createFriends(client: MadClient, handlers: { onWatch(friend: Fri
       share?.addEventListener("click", () => handlers.onShare?.(selected));
       profile.append(avatar(selected, selected.online), el("h2", { textContent: selected.displayName }), el("p", { textContent: session?.reconnecting ? "Reconectando… A sessão encerra após 30 segundos sem retorno." : selected.online ? "Online" : "Offline, aguarde seu amigo voltar para compartilhar." }), el("p", { class: "small muted", textContent: "Compartilhamento privado. Visível somente para vocês." }));
       if (share) profile.append(share);
+      if (snapshot.servers?.length) {
+        const invite = el("button", { class: "btn", type: "button" }, svg(icon("userPlus", "sm")), "Convidar para servidor");
+        invite.addEventListener("click", () => chooseInviteServer(selected));
+        profile.append(invite);
+      }
       if (session) {
         const end = el("button", { class: "btn", type: "button", textContent: "Encerrar sessão privada" });
         end.addEventListener("click", () => { void client.endDirect(session.id).then(() => client.friends()).then(apply).catch(error => say("error", errorText(error))); });
@@ -567,6 +679,7 @@ export function createFriends(client: MadClient, handlers: { onWatch(friend: Fri
     },
     dispose() {
       disposed = true;
+      invitationDialog?.close();
       clearInterval(ageTimer);
       liveTimes.clear();
     },

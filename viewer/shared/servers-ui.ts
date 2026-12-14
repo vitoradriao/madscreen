@@ -130,7 +130,17 @@ export function createServers(client: MadClient, options: ServerOptions) {
     else pageHost.focus();
   });
   root.prepend(skip);
-  const friends = createFriends(client, { onWatch: options.onWatch, ...(options.onDirectShare ? { onShare: options.onDirectShare } : {}), onSnapshot: next => { snapshot = next; options.onSnapshot?.(next); render(); } });
+  const friends = createFriends(client, { onWatch: options.onWatch, ...(options.onDirectShare ? { onShare: options.onDirectShare } : {}), onSnapshot: next => {
+    snapshot = next;
+    if (next.destination) {
+      friendsHome = false;
+      serverId = next.destination.serverId;
+      channelId = next.destination.channelId;
+      remember();
+    }
+    options.onSnapshot?.(next);
+    render();
+  } });
   let menuFrame = 0;
   const menuObserver = new ResizeObserver(queueMenuLayout);
   function queueMenuLayout(): void {
@@ -826,6 +836,10 @@ export function createServers(client: MadClient, options: ServerOptions) {
     const rail = el("nav", { class: "server-rail" });
     const home = button("Amigos", "Abrir Amigos", "friends-home", () => { otherLivesOpen = false; friendsHome = true; render(); options.onOpenDirectory?.(); });
     home.prepend(svg(icon("users")));
+    if (snapshot?.serverInvites?.some(invite => invite.incoming && invite.expiresAt * 1000 > Date.now())) {
+      home.append(el("span", { class: "friend-invite-badge", ariaHidden: "true" }));
+      home.title = home.ariaLabel = "Abrir Amigos, há convites de servidor";
+    }
     rail.append(home);
     rail.setAttribute("aria-label", "Escolher servidor");
     for (const item of servers) {

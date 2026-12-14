@@ -43,6 +43,28 @@ try {
       if(value.exceptionDetails)throw Error(value.exceptionDetails.text);
       return value.result.value;
     };
+    await evaluate(`(() => {
+      window.friendSavedBody = document.createDocumentFragment();
+      while (document.body.firstChild) window.friendSavedBody.append(document.body.firstChild);
+      const style = document.createElement("style"); style.id = "friend-preview-css";
+      style.textContent = ${JSON.stringify(appCss)}; document.head.append(style);
+      document.body.innerHTML = '<div class="shell directory-mode unified-shell"><main class="content directory-mode">'+window.friendInvitePreview.directory+'</main></div>'+window.friendInvitePreview.dialog;
+      const dialog = document.querySelector(".friend-invite-dialog"); dialog.removeAttribute("open"); dialog.showModal();
+    })()`);
+    for (const width of [860, 1440]) {
+      await send("Emulation.setDeviceMetricsOverride", {width,height:900,deviceScaleFactor:1,mobile:false});
+      const clip = await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+        const dialog=document.querySelector(".friend-invite-dialog"), r=dialog.getBoundingClientRect();
+        if (r.left<0 || r.right>innerWidth || r.bottom>innerHeight || [...document.querySelectorAll(".friend-server-choices,.friends-panel,.friends-space .list-row")].some(n=>n.scrollWidth>n.clientWidth+1)) return resolve(null);
+        resolve({x:r.left-16,y:r.top-16,width:r.width+32,height:r.height+32,scale:1});
+      })))`);
+      if (!clip) throw Error("Convite de servidor fora da janela em " + width);
+      const preview=await send("Page.captureScreenshot",{format:"png",clip});
+      await writeFile(path.join(output,"friend-invite-"+width+".png"),Buffer.from(preview.data,"base64"));
+    }
+    await send("Emulation.setDeviceMetricsOverride",{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+    await evaluate('document.querySelector(".friend-invite-dialog").close(); document.getElementById("friend-preview-css").remove(); document.body.replaceChildren(window.friendSavedBody);');
+    result.checks.push("Convites de servidor sem rolagem horizontal em 860 e 1440 px");
     if (process.env.MADSCREEN_B05_REFERENCE) {
       const ref = (await readFile(process.env.MADSCREEN_B05_REFERENCE)).toString("base64");
       await send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});

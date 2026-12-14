@@ -28,6 +28,11 @@ export class ServerDirectory {
         CREATE TABLE IF NOT EXISTS members (server_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('owner','admin','member')), joined_at INTEGER NOT NULL, PRIMARY KEY(server_id,user_id));
         CREATE INDEX IF NOT EXISTS members_by_user ON members(user_id,server_id);
         CREATE INDEX IF NOT EXISTS channels_by_server ON channels(server_id);
+        CREATE TABLE IF NOT EXISTS friend_server_invites (
+          id TEXT PRIMARY KEY, server_id TEXT NOT NULL, sender TEXT NOT NULL, recipient TEXT NOT NULL,
+          expires INTEGER NOT NULL, UNIQUE(server_id, sender, recipient));
+        CREATE INDEX IF NOT EXISTS friend_invites_sent ON friend_server_invites(sender, expires);
+        CREATE INDEX IF NOT EXISTS friend_invites_received ON friend_server_invites(recipient, expires);
       `);
       this.column("users", "default_server_id", "TEXT");
       this.column("invites", "server_id", "TEXT");
@@ -182,6 +187,8 @@ export class ServerDirectory {
     const count = this.memberIds(destination.serverId).length;
     if (count >= MAX_MEMBERS) throw new ApiError(429, "limite_membros", "Este servidor atingiu o limite de membros.");
     this.sql.exec("INSERT INTO members VALUES (?, ?, 'member', ?)", destination.serverId, uid, Math.floor(Date.now() / 1000));
+    // Joining by link also resolves any outstanding invitations from friends.
+    this.sql.exec("DELETE FROM friend_server_invites WHERE server_id = ? AND recipient = ?", destination.serverId, uid);
   }
 
   isMember(uid: string, serverId: string): boolean {
@@ -215,10 +222,12 @@ export class ServerDirectory {
     const role = this.role(uid, serverId);
     if (role === "owner") throw new ApiError(409, "transfira_propriedade", "Transfira a propriedade ou exclua o servidor antes de sair.");
     const notify = this.memberIds(serverId);
+    notify.push(...this.invitedPeers(serverId, uid));
     const owners = this.sql.exec<{ user_id: string }>("SELECT user_id FROM live WHERE channel_id IN (SELECT id FROM channels WHERE server_id = ?)", serverId).toArray().map(row => row.user_id);
     this.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM live_watchers WHERE (viewer_id = ? OR owner_id = ?) AND owner_id IN (SELECT user_id FROM live WHERE channel_id IN (SELECT id FROM channels WHERE server_id = ?))", uid, uid, serverId);
       this.sql.exec("DELETE FROM members WHERE server_id = ? AND user_id = ?", serverId, uid);
+      this.sql.exec("DELETE FROM friend_server_invites WHERE server_id = ? AND sender = ?", serverId, uid);
       this.sql.exec("UPDATE users SET default_server_id = NULL WHERE id = ? AND default_server_id = ?", uid, serverId);
       this.sql.exec("DELETE FROM live WHERE user_id = ? AND channel_id IN (SELECT id FROM channels WHERE server_id = ?)", uid, serverId);
       this.sql.exec("DELETE FROM invites WHERE server_id = ? AND user_id = ?", serverId, uid);
@@ -226,10 +235,18 @@ export class ServerDirectory {
     return { stopOwners: owners.includes(uid) ? [uid] : [], revokeOwners: owners.filter(owner => owner !== uid), notify };
   }
 
+  invitedPeers(serverId: string, sender?: string): string[] {
+    return this.sql.exec<{ recipient: string }>(
+      "SELECT DISTINCT recipient FROM friend_server_invites WHERE server_id = ? AND (? IS NULL OR sender = ?) AND expires > ?",
+      serverId, sender ?? null, sender ?? null, Math.floor(Date.now() / 1000),
+    ).toArray().map(row => row.recipient);
+  }
+
   remove(uid: string, serverId: string): DirectoryChange {
     this.manage(uid, serverId, true);
     const notify = this.memberIds(serverId);
     const stopOwners = this.sql.exec<{ user_id: string }>("SELECT user_id FROM live WHERE channel_id IN (SELECT id FROM channels WHERE server_id = ?)", serverId).toArray().map(row => row.user_id);
+    notify.push(...this.invitedPeers(serverId));
     this.storage.transactionSync(() => this.deleteRows(serverId));
     return { stopOwners, revokeOwners: [], notify };
   }
@@ -257,6 +274,7 @@ export class ServerDirectory {
     this.sql.exec("DELETE FROM live_watchers WHERE owner_id IN (SELECT user_id FROM live WHERE channel_id IN (SELECT id FROM channels WHERE server_id = ?))", serverId);
     this.sql.exec("DELETE FROM live WHERE channel_id IN (SELECT id FROM channels WHERE server_id = ?)", serverId);
     this.sql.exec("DELETE FROM invites WHERE server_id = ?", serverId);
+    this.sql.exec("DELETE FROM friend_server_invites WHERE server_id = ?", serverId);
     this.sql.exec("DELETE FROM members WHERE server_id = ?", serverId);
     this.sql.exec("DELETE FROM channels WHERE server_id = ?", serverId);
     this.sql.exec("DELETE FROM servers WHERE id = ?", serverId);

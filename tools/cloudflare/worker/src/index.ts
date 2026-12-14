@@ -269,6 +269,14 @@ async function apiRoutes(request: Request, env: Env, url: URL): Promise<Response
     return json({ ...invite, link: `${url.origin}/i/${invite.code}` });
   }
   if (method === "GET" && path === "/api/friends") return json(await hub(env).friends(uid));
+  if (method === "POST" && path === "/api/friends/server-invites") {
+    const body = await readJson(request);
+    return json(await hub(env).inviteFriend(uid, body.friendId, body.serverId));
+  }
+  if (method === "POST" && path === "/api/friends/server-invites/answer") {
+    const body = await readJson(request);
+    return json(await hub(env).answerServerInvite(uid, body.id, body.action));
+  }
   if (method === "POST" && path === "/api/friends/request") return json(await hub(env).requestFriend(uid, (await readJson(request)).username));
   if (method === "POST" && path === "/api/friends/accept") return json(await hub(env).answerRequest(uid, (await readJson(request)).id, true));
   if (method === "POST" && path === "/api/friends/decline") return json(await hub(env).answerRequest(uid, (await readJson(request)).id, false));
